@@ -1,4 +1,10 @@
-﻿node_modules/
-release-*/
+node_modules/
 *.zip
 .DS_Store
+*.log
+/.verify-*/
+/preview/
+/test-songs/
+/shortparis-iliada/
+/output/
+/release-*/

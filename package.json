@@ -1,9 +1,17 @@
-﻿{
+{
   "name": "netease-wiki-subtitle-importer",
-  "version": "1.0.0",
+  "version": "3.2.0",
   "private": true,
   "scripts": {
     "build": "node build.mjs",
-    "check": "node build.mjs --check"
+    "check": "node build.mjs --check",
+    "test": "node build.mjs --check && node --test test_*.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0",
+    "quill": "2.0.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-quill": "2.0.0"
   }
 }

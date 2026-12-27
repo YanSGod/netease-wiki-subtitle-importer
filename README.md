@@ -1,62 +1,40 @@
-# 网易云 Wiki 字幕/歌词与 AI 助手
+![网易云歌词助手 · 双语歌词与时间轴校对](./docs/harbor-cover.jpg)
 
-用于网易云音乐百科歌词编辑页的浏览器工具（提供油猴用户脚本与 Chrome / Edge 扩展两种安装方式）。支持直接导入常见字幕与歌词格式、自动区分原文与译文、校对并保留原始时间轴精度，内置热评参考、站内同曲对照、误标处理、报错模板及可选 AI 辅助能力。所有修改均停在提交审核之前，由用户核对后手动提交。
+<p align="center">
+  <a href="https://raw.githubusercontent.com/YanSGod/netease-wiki-subtitle-importer/main/netease-wiki-subtitle-importer.user.js"><strong>安装油猴脚本</strong></a>　 · 　
+  <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.2.0/netease-wiki-subtitle-importer-extension-v3.2.0.zip"><strong>下载 Chrome / Edge 扩展</strong></a>　 · 　
+  <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.2.0/demo.html">下载离线演示</a>　 · 　
+  <a href="./GUIDE.md">使用指南</a>
+</p>
 
-## 主要功能
+**网易云歌词助手**让你直接在网易云音乐百科里导入双语歌词和字幕。拖进一份 LRC 或 SRT，原文和译文就会按时间分栏。哪句漏译了、哪处时间标签对不上，点「只看异常」就能定位。
 
-- **多格式导入与拆栏**：支持拖入或选择 `LRC`、`SRT`、`VTT`、`ASS`、`SSA`、`TTML`、`XML`、`TXT` 及可选 `.wiki.json` 百科资料；自动按时间拆分双语文件，单栏原文锁定时仅写入译文，覆盖已有内容前弹出预览确认。
-- **时间轴校准与精度保持**：支持整体平移、倍率缩放、按原文时间重排译文、一键校对原译行数与时间差，并保持原始两位/三位毫秒格式以匹配平台校验。
-- **免密钥实用工具**：
-  - **多源查版本**：联查 Apple Music / MusicBrainz / Wikipedia 并对照曲目时长。
-  - **热评参考**：抓取歌曲热评并优先展示含歌词、翻译或出处线索的评论。
-  - **站内同曲对照**：检索网易云站内同名或重制版本并预览已有歌词。
-  - **误标与报错助手**：检测到“纯音乐”或“外语误标为国语”时一键取消误标，并提供歌词报错模板与直达报错页入口。
-- **可选 AI 助手**：支持接入任意兼容 OpenAI 协议的云端/本地接口或原生兼容 HTTP API，按需联网查资料、听歌对轴或逐句翻译当前原词。未配置密钥时仅使用免密钥功能，普通导入不触发任何 AI 请求。
+*Import subtitles, edit bilingual lyrics and check timestamps in NetEase Cloud Music Wiki. Available as a Tampermonkey userscript or a browser extension.*
 
-## 安装方式
+## 先试一次校对
 
-任选其一，请勿同时启用用户脚本与浏览器扩展。
+下载上方的离线演示，用浏览器打开 `demo.html`，点「校对原译」。从第 4 行开始，试着补上缺失的译文。
 
-### 方式一：油猴用户脚本（推荐）
+![Harbor Walk 校对示例，第 4 行缺译，另外几行标出了标签精度和重复句译法的差异](./docs/compare-v32.png)
 
-安装 Tampermonkey、Violentmonkey 或 ScriptCat 后，导入 [netease-wiki-subtitle-importer.user.js](./netease-wiki-subtitle-importer.user.js)（或从 Greasy Fork 页面直接安装）。
+点时间可以回到原句。修改后点「重新预览」，确认写入后仍可撤销。也可以在「更多 → AI 助手」中试填内置译文。演示全程离线，无需账号或密钥。
 
-### 方式二：Chrome / Edge 扩展
+## 在网易云音乐上使用
 
-1. 打开 `edge://extensions/` 或 `chrome://extensions/`，开启“开发人员模式”。
-2. 点击“加载解压缩的扩展”，选择本仓库中的 `extension` 目录。
-3. 打开或刷新网易云音乐百科编辑页即可使用；点击浏览器工具栏扩展图标可打开 AI 接口配置页。
-
-## 快速上手
-
-1. 在网易云歌曲页点击“编辑百科歌词”（或访问 `https://music.163.com/#/wiki/song?songId=歌曲ID&type=2`）。
-2. 在歌词编辑区上方工具栏拖入或选择歌词/字幕文件（最多两份歌词文件 + 一份可选 `.wiki.json`）。
-3. 核对预览后确认写入，可点“校对原译”检查行数与时间戳对齐，或在“时间轴”中微调偏移。
-4. 如需检索参考或 AI 辅助，展开“AI 助手”面板使用免密工具，或点击“配置 API”填入自己的接口地址、模型 ID 与密钥（密钥仅存当前浏览器会话）。
-5. 核对百科信息与发布须知后，由自己确认并点击“提交审核”。
-
-## 支持格式简表
-
-| 格式 | 说明 |
+| 安装方式 | 操作 |
 | --- | --- |
-| LRC | 展开多时间标签，同时间两行按原文/译文拆分，保留原始毫秒位数，支持 `[offset:]` |
-| SRT / VTT | 取开始时间，自动识别中英/中外双语字幕，可手动切换拆分规则 |
-| ASS / SSA | 读取 `Dialogue` 行，自动清理特效标签并按换行拆分 |
-| TTML / XML | 支持常见 `<p>`、逐字 `<span>` 及行内翻译节点 |
-| TXT | 按当前原文有效行逐行对齐套用时间轴 |
-| `.wiki.json` | 仅填当前为空且可写的百科字段，不覆盖已有信息 |
+| 油猴脚本 | 已有 Tampermonkey 等脚本管理器时，点上方「安装油猴脚本」并确认安装。 |
+| Chrome / Edge 扩展 | 解压扩展 ZIP，在 `chrome://extensions/` 或 `edge://extensions/` 打开开发者模式，加载含 `manifest.json` 的目录。 |
 
-编码自动识别 UTF-8、GBK/GB18030、UTF-16，也可在导入选项中手动指定。导出统一为 UTF-8。
+两种方式选一种即可。刷新歌曲页，点击「编辑百科歌词」，把歌词或字幕拖进工具栏。插件保留网易云的只读限制，最后由你核对并手动提交审核。
 
-## 本地构建
+## 还可以做什么
 
-脚本与扩展共享三份源码：`page-runtime.js`、`ai-runtime.js`、`ai-options.html`，运行时无第三方依赖。
+- **整理字幕**　导入 LRC、SRT、VTT、ASS、SSA、TTML、XML 或 TXT，校对后导出 LRC 或 SRT。
+- **核对不同版本**　查找同曲，选两份本地录音比对偏移和轻微变速。试听确认后再调整时间轴。
+- **接着上次的进度**　按歌曲 ID 管理附件和草稿，记录投稿回执与审核状态，支持 JSON 备份。
+- **按需翻译**　在「更多 → AI 助手 → 配置 API」设置自己的服务。可只补缺译、指定行重译或选择音频转写。
 
-```bash
-node build.mjs
-node build.mjs --check
-```
+普通导入、校对和本地录音比对无需 AI。使用 AI 时，所选原词、提示或音频会发往你配置的接口。草稿和队列保存在浏览器本地，请勿在备注中填写密钥。
 
-## 许可协议
-
-[MIT](./LICENSE)
+[使用指南与构建方法](./GUIDE.md)　·　[示例文件](./examples/)　·　[版本记录](./CHANGELOG.md)　·　[反馈问题](https://github.com/YanSGod/netease-wiki-subtitle-importer/issues)　·　[MIT](./LICENSE)

@@ -65,7 +65,18 @@
   const offsetTag = /^\[offset:\s*([+-]?\d+)\s*\]$/i;
   const metadata = /^\[(?:ar|ti|al|au|by|re|ve|length|language|id|tool|kana|source):[^\]]*\]$/i;
   const credit = /^(?:作词|作曲|编曲|词曲|作詞|词|曲|翻译|译者|歌词制作|lyric(?:s|ist)|composer|arranger)\s*[:：]/i;
-  const lrcText = rows => rows.map(r => stamp(r.ms) + r.text).join('\n');
+  // LRC 的点分精度由原标签决定。偏移后无法精确表示时才扩展到毫秒。
+  // 整秒简写及冒号分隔的小数沿用导入时统一补足三位的规则。
+  function lrcTag(ms, raw) {
+    const m = /^\[(\d+):(\d{2})\.(\d{1,3})\]$/.exec(raw || '');
+    if (!m) return stamp(ms);
+    if (fromTag(...m) === ms) return raw;
+    const width = m[3].length;
+    const digits = ms % (10 ** (3 - width)) ? 3 : width;
+    return '[' + pad(Math.floor(ms / 60000), m[1].length) + ':' + pad(Math.floor(ms / 1000) % 60) +
+      '.' + pad(ms % 1000, 3).slice(0, digits) + ']';
+  }
+  const lrcText = rows => rows.map(r => lrcTag(r.ms, r.raw) + r.text).join('\n');
 
   function timeline(raw, notes = new Set(), keepEmpty = false) {
     const lines = normalized(raw).split('\n').map(s => s.trim());
@@ -89,10 +100,11 @@
       if (!text && !keepEmpty) { notes.add('已清理空时间行'); continue; }
       for (const m of head.matchAll(tag)) {
         const ms = validMs(fromTag(...m) + delta);
-        expanded += text.length + 16;
+        expanded += text.length + Math.max(m[0].length, 16);
         if (rows.length >= MAX_LINES || expanded > limit * 2) fail('时间标签过多或展开后体积过大');
-        if (ms < rows.at(-1)?.ms) notes.add('已按时间排序');
-        rows.push({ ms, text, line: i + 1, raw: m[0] });
+        const reversed = ms < rows.at(-1)?.ms;
+        if (reversed) notes.add('已按时间排序');
+        rows.push({ ms, text, line: i + 1, raw: delta ? lrcTag(ms, m[0]) : m[0], reversed });
       }
     }
     return rows.sort((a, b) => a.ms - b.ms);
@@ -101,12 +113,21 @@
   function pairRows(rows, mode, notes) {
     const cues = [];
     for (let i = 0; i < rows.length;) {
-      const { ms } = rows[i];
+      const first = rows[i], { ms } = first;
       const values = [];
-      while (rows[i]?.ms === ms) values.push(rows[i++].text);
+      while (rows[i]?.ms === ms) {
+        const row = rows[i++];
+        if (row.text) values.push(row);
+      }
+      // 同刻的空标签不抢占原文或译文的位置，独立间奏保留一份。
+      if (!values.length) {
+        cues.push({ ms, text: '', raw: first.raw, empty: true });
+        continue;
+      }
       if (values.length > 2 && mode !== 'mono') fail(stamp(ms) + ' 有三条以上同时间文本，请先整理或选择合并');
       if (values.length > 1 && mode === 'mono') notes.add('同时间的多行已合并');
-      cues.push({ ms, text: mode === 'mono' ? values.join(' ') : values[0], translation: mode === 'mono' ? '' : values[1] });
+      cues.push({ ms, raw: values[0].raw, text: mode === 'mono' ? values.map(r => r.text).join(' ') : values[0].text,
+        translation: mode === 'mono' ? '' : values[1]?.text });
     }
     return cues;
   }
@@ -122,7 +143,7 @@
       }));
   }
 
-  function multiline(ms, parts, mode, notes) {
+  function multiline(ms, parts, mode) {
     const lines = parts.map(compact).filter(Boolean);
     const chinese = s => /\p{Script=Han}/u.test(s) && !/[\u3040-\u30ff]/.test(s);
     let split = -1;
@@ -130,13 +151,12 @@
     if (lines.length > 1 && mode === 'auto') {
       const idx = lines.findIndex(chinese);
       if (idx > 0 && lines.slice(idx).every(chinese)) split = idx;
-      else notes.add('多行语言不明确，已合并。可改选“首行原文”');
     }
-    return split < 0 ? { ms, text: lines.join(' ') }
+    return split < 0 ? { ms, text: lines.join(' '), ambiguous: mode === 'auto' && lines.length > 1 }
       : { ms, text: lines.slice(0, split).join(' '), translation: lines.slice(split).join(' ') };
   }
 
-  function subtitles(raw, mode, notes) {
+  function subtitles(raw, mode) {
     const cues = [];
     const blocks = raw.trim().split(/\n(?:[ \t]*\n)+/);
     for (const [i, block] of blocks.entries()) {
@@ -155,12 +175,12 @@
       const ms = clock(times[1]);
       if (clock(times[2]) <= ms) fail(stamp(ms) + ' 结束时间必须晚于开始');
       const parts = lines.slice(start + 1).join('\n').split(/\n|<br\s*\/?>/gi).map(cueText);
-      cues.push(multiline(ms, parts, mode, notes));
+      cues.push(multiline(ms, parts, mode));
     }
     return cues;
   }
 
-  function ass(raw, mode, notes) {
+  function ass(raw, mode) {
     let columns = 'layer,start,end,style,name,marginl,marginr,marginv,effect,text'.split(',');
     let section = '';
     const cues = [];
@@ -179,7 +199,7 @@
       const ms = clock(fields[columns.indexOf('start')].trim());
       if (clock(fields[columns.indexOf('end')].trim()) <= ms) fail(stamp(ms) + ' ASS 结束时间无效');
       const text = fields.slice(columns.length - 1).join(',').replace(/\{[^{}]*\\[^{}]*\}/g, '').replace(/\\,/g, ',').replace(/\\h/g, ' ');
-      cues.push(multiline(ms, text.split(/\\[Nn]/), mode, notes));
+      cues.push(multiline(ms, text.split(/\\[Nn]/), mode));
     }
     return cues;
   }
@@ -240,28 +260,35 @@
       else {
         const plain = raw.split('\n').map(s => s.trim()).filter(Boolean);
         if (plain.length !== count(raw)) notes.add('纯文本已去掉空行，请核对对应关系');
-        return { plain, orig: [], trans: [], notes: [...notes] };
+        return { plain, orig: [], trans: [], ambiguous: [], notes: [...notes] };
       }
     }
     let cues;
     switch (ext) {
-      case 'lrc': cues = pairRows(timeline(raw, notes), mode, notes); break;
-      case 'vtt': case 'srt': cues = subtitles(raw, mode, notes); break;
-      case 'ass': case 'ssa': cues = ass(raw, mode, notes); break;
+      case 'lrc': cues = pairRows(timeline(raw, notes, true), mode, notes); break;
+      case 'vtt': case 'srt': cues = subtitles(raw, mode); break;
+      case 'ass': case 'ssa': cues = ass(raw, mode); break;
       case 'ttml': case 'xml': cues = ttml(raw, notes); break;
       default: fail('不支持此文件类型，请使用 LRC、SRT、VTT、ASS、SSA、TTML、XML 或 TXT');
     }
     if (cues.length > MAX_LINES) fail('字幕条数过多');
-    const orig = [], trans = [];
+    const orig = [], trans = [], ambiguous = [];
     if (cues.some((c, i) => i && c.ms < cues[i - 1].ms)) notes.add('已按时间排序');
-    for (const { ms, text, translation } of cues.sort((a, b) => a.ms - b.ms)) {
-      if (!text) { notes.add('已清理空字幕'); continue; }
+    for (const cue of cues.sort((a, b) => a.ms - b.ms)) {
+      const { ms, text, translation, raw } = cue;
+      if (!text && !cue.empty) { notes.add('已清理空字幕'); continue; }
       if (orig.at(-1)?.ms === ms) fail(stamp(ms) + ' 有重叠字幕，请先合并同时间事件');
-      orig.push({ ms, text });
-      if (translation) trans.push({ ms, text: translation });
+      if (cue.ambiguous) ambiguous.push(ms);
+      orig.push({ ms, text, raw });
+      if (translation) trans.push({ ms, text: translation, raw });
     }
-    if (!orig.length) fail('未解析出有效歌词，未写入任何内容');
-    return { orig, trans, plain: [], notes: [...notes] };
+    if (!orig.some(r => r.text)) fail('未解析出有效歌词，未写入任何内容');
+    if (ambiguous.length) {
+      const times = ambiguous.slice(0, 5).map(ms => stamp(ms)).join('、');
+      notes.add(ambiguous.length + ' 段多行字幕无法确定语种，已合并到原文（' + times +
+        (ambiguous.length > 5 ? ' 等' : '') + '）。若是双语，请选择“首行原文，其余译文”重新拆分。');
+    }
+    return { orig, trans, plain: [], ambiguous, notes: [...notes] };
   }
 
   function uniqueRows(text, keepEmpty = false) {
@@ -272,43 +299,67 @@
     return rows;
   }
 
-  function templateRows(template) {
+  function templateRows(all) {
     // 混合模板中的空标签是间奏。整栏都是空标签时，保留每个待填位置。
-    const filled = uniqueRows(template);
-    return filled.length ? filled : uniqueRows(template, true);
+    const filled = all.filter(r => r.text);
+    return filled.length ? filled : all;
   }
 
   function align(lines, template) {
-    const rows = templateRows(template);
+    const rows = templateRows(uniqueRows(template, true));
     if (!rows.length) fail('没有可套用的时间轴，请先导入原文');
     if (lines.length !== rows.length) fail(`原文模板 ${rows.length} 行，纯文本 ${lines.length} 行。行数不同，未截断或补空`);
-    return rows.map((r, i) => stamp(r.ms) + lines[i]).join('\n');
+    return rows.map((r, i) => lrcTag(r.ms, r.raw) + lines[i]).join('\n');
   }
 
-  function diff(original, translated) {
-    const orig = templateRows(original), trans = uniqueRows(translated);
+  function diff(original, translated, importingTranslation = false) {
+    const origAll = uniqueRows(original, true), transAll = uniqueRows(translated, true);
+    const orig = templateRows(origAll), trans = transAll.filter(r => r.text);
+    const allByTime = new Map(origAll.map(r => [r.ms, r]));
+    const translatedByTime = new Map(transAll.map(r => [r.ms, r]));
     const byTime = new Map(orig.map(r => [r.ms, r]));
     const values = new Map(trans.map(r => [r.ms, r.text]));
-    const missing = orig.filter(r => !values.has(r.ms));
-    const extra = trans.filter(r => !byTime.has(r.ms));
-    const line = r => `第 ${r.line} 行 ${stamp(r.ms)}`;
-    const issues = [];
-    if (missing.length) issues.push(`缺译 ${missing.length} 处，原文 ${missing.slice(0, 5).map(line).join('、')}`);
-    if (extra.length) issues.push(`译文多出或错位 ${extra.length} 处，译文 ${extra.slice(0, 5).map(line).join('、')}`);
-    return { orig, trans, values, issues, summary: `原文 ${orig.length} 行 · 有效译文 ${trans.length} 行` };
+    const issues = [], details = [];
+    function report(kind, side, label, rows, describe = r => stamp(r.ms)) {
+      if (!rows.length) return;
+      const where = r => (side ? '译文' : '原文') + '第 ' + r.line + ' 行 ' + describe(r);
+      for (const r of rows) {
+        details.push({ kind, side, line: r.line, ms: r.ms, message: label + '，' + where(r) });
+      }
+      issues.push(label + ' ' + rows.length + ' 处，' + rows.slice(0, 5).map(where).join('、') + (rows.length > 5 ? ' 等' : ''));
+    }
+    report('missing', 0, '缺译', orig.filter(r => !values.has(r.ms)));
+    report('extra', 1, '译文多出或错位', trans.filter(r => !byTime.has(r.ms)));
+    report('missingEmpty', 0, '译文缺少空时间轴', origAll.filter(r => !byTime.has(r.ms) && !translatedByTime.has(r.ms)));
+    report('extraEmpty', 1, '译文多出空时间轴', transAll.filter(r => !r.text && !allByTime.has(r.ms)));
+    report('format', 1, '时间标签格式不同', transAll.filter(r => {
+      const source = allByTime.get(r.ms);
+      if (!source || source.raw === r.raw) return false;
+      // 手动校对逐字比对，导入时允许整秒简写规范化为 .000。
+      return !(importingTranslation && /^\[\d+:\d{2}\]$/.test(source.raw) && r.raw === stamp(r.ms));
+    }), r => r.raw + '，原文第 ' + allByTime.get(r.ms).line + ' 行 ' + allByTime.get(r.ms).raw);
+    report('order', 0, '原文时间顺序倒退', origAll.filter(r => r.reversed));
+    report('order', 1, '译文时间顺序倒退', transAll.filter(r => r.reversed));
+    const summary = '原文 ' + orig.length + ' 行 · 有效译文 ' + trans.length + ' 行';
+    return { orig, trans, origAll, transAll, values, issues, details, summary };
   }
 
   function exportText(original, translated, ext) {
-    const { orig, values, trans } = diff(original, translated);
+    const { orig, origAll, values, trans } = diff(original, translated);
     if (!orig.length || !orig.some(r => r.text)) fail('当前没有可导出的原文时间轴');
     const times = new Set(orig.map(r => r.ms));
     if (trans.some(r => !times.has(r.ms))) fail('存在找不到原文的译文时间，请先校对，避免导出丢行');
-    return orig.map(({ ms, text }, i) => {
+    let cue = 0;
+    return origAll.map(({ ms, text, raw }, i) => {
       const tr = values.get(ms);
-      if (ext === 'lrc') return stamp(ms) + text + (tr ? '\n' + stamp(ms) + tr : '');
-      const end = orig[i + 1]?.ms ?? ms + 3000;
-      return `${i + 1}\n${stamp(ms, true)} --> ${stamp(end, true)}\n${text}${tr ? '\n' + tr : ''}`;
-    }).join(ext === 'lrc' ? '\n' : '\n\n') + '\n';
+      if (ext === 'lrc') {
+        const time = lrcTag(ms, raw);
+        return time + text + (tr ? '\n' + time + tr : '');
+      }
+      if (!text) return '';
+      const end = origAll[i + 1]?.ms ?? ms + 3000;
+      return `${++cue}\n${stamp(ms, true)} --> ${stamp(end, true)}\n${text}${tr ? '\n' + tr : ''}`;
+    }).filter(Boolean).join(ext === 'lrc' ? '\n' : '\n\n') + '\n';
   }
 
   function transform(text, fn) {
@@ -324,7 +375,7 @@
         const before = fromTag(...args), after = validMs(fn(before));
         if (map.has(after) && map.get(after) !== before) fail('调整后时间将重叠，请减小调整幅度');
         map.set(after, before);
-        return stamp(after);
+        return lrcTag(after, args[0]);
       });
       return line.replace(head, changed);
     }).join('\n');
@@ -353,8 +404,8 @@
     return warnings;
   }
 
-  const translationName = /(?:^|[ ._-])(?:trans(?:lation)?|zh(?:-?cn)?|cn|chs)(?:[ ._-]|$)|译|翻譯|中文/i;
-  const originalName = /(?:^|[ ._-])orig(?:inal)?(?:[ ._-]|$)|原文|原词|原詞/i;
+  const translationName = /(?:^|[ ._([（【-])(?:trans(?:lation)?|tlyric|zh(?:-?(?:cn|hans|tw|hant))?|cn|chs|cht|译|譯|中文)(?=[ ._)\]）】-]|$)|[译譯][文词詞]|[翻中][译譯]/i;
+  const originalName = /(?:^|[ ._([（【-])orig(?:inal)?(?=[ ._)\]）】-]|$)|原[文词詞]/i;
   function arrange(files, mode, locked, order) {
     if (mode === 'orig' && locked) fail('原文已锁定，未改写译文');
     const notes = files.flatMap(f => f.notes);
@@ -366,9 +417,23 @@
       let [a, b] = files;
       if (order === 'reverse' || (order === 'auto' && score(a) > score(b))) [a, b] = [b, a];
       notes.push(`原文文件 ${a.name}${locked ? '（已锁定，跳过）' : ''}，译文文件 ${b.name}。若顺序错误，请在选项中更改`);
-      return { original: locked ? null : source(a), translated: translation(b), notes };
+      return { original: locked ? null : source(a), translated: translation(b), notes, first:a.name };
     }
     const f = files[0];
+    if (mode === 'auto') {
+      const isTranslation = translationName.test(f.name);
+      const isOriginal = originalName.test(f.name);
+      if (isTranslation && isOriginal) {
+        notes.push('文件名同时含原文和译文标记，请确认写入栏。');
+      } else if (!f.trans.length && isTranslation && !locked) {
+        notes.push('文件名标为译文，已选译文栏。请核对写入位置。');
+        return { original: null, translated: translation(f), notes };
+      } else if (!f.trans.length && isOriginal && locked) {
+        notes.push('文件名标为原文，但原文栏已锁定。仅当文件确实是译文时才确认写入右栏。');
+      } else if (f.trans.length && (isTranslation || isOriginal) && !locked) {
+        notes.push('文件名标为单栏，但内容识别为双语。请核对两栏，或选择单栏导入。');
+      }
+    }
     if (mode === 'trans' || locked) return { original: null, translated: translation(f), notes };
     return { original: source(f), translated: mode === 'auto' && f.trans.length ? lrcText(f.trans) : null, notes };
   }
@@ -389,36 +454,37 @@
     if (original !== null) review(original, '原文').forEach(n => notes.add(n));
     if (t !== null) review(t, '译文').forEach(n => notes.add(n));
     let summary = `原文 ${count(base)} 行 · 译文 ${count(other)} 行`;
-    let realigned = null;
+    let realigned = null, details = [];
     if (base && other && timed && timedText(other)) {
-      // 网易云要求左侧原词中的空时间轴行在右侧译文中同样存在，且逐字比对时间标签精度（如 [00:49.50] 与 [00:49.500] 不可混用）
-      if (original === null && t !== null) {
-        try {
-          const origAll = uniqueRows(base, true);
-          const origRaw = new Map();
-          for (const r of origAll) {
-            if (/^\[\d+:\d{2}\.\d{1,3}\]$/.test(r.raw || '')) origRaw.set(r.ms, r.raw);
-          }
-          const emptyOrig = origAll.filter(r => !r.text);
-          const curTrans = uniqueRows(t, true);
-          const curSet = new Set(curTrans.map(r => r.ms));
-          const missingEmpty = emptyOrig.filter(r => !curSet.has(r.ms));
-          const merged = missingEmpty.length ? [...curTrans, ...missingEmpty].sort((a, b) => a.ms - b.ms) : curTrans;
-          const adapted = merged.map(r => (origRaw.get(r.ms) || stamp(r.ms)) + r.text).join('\n');
-          if (adapted !== t) t = adapted;
-          if (missingEmpty.length) notes.add(`已自动补齐原词中的 ${missingEmpty.length} 行空时间轴以通过网易云校验`);
-        } catch { /* 由下方 diff 统一报错 */ }
+      // 只适配待写入的译文。校对、单导原文和手动时间调整都不重写另一栏。
+      if (t !== null && !input.adjust) {
+        const origAll = uniqueRows(base, true);
+        const origRaw = new Map(origAll.map(r => [r.ms, r.raw]));
+        const curTrans = uniqueRows(t, true);
+        const curSet = new Set(curTrans.map(r => r.ms));
+        const missingEmpty = origAll.filter(r => !r.text && !curSet.has(r.ms));
+        const merged = missingEmpty.length ? [...curTrans, ...missingEmpty].sort((a, b) => a.ms - b.ms) : curTrans;
+        t = merged.map(r => lrcTag(r.ms, origRaw.get(r.ms) || r.raw) + r.text).join('\n');
+        if (missingEmpty.length) notes.add('已自动补齐原词中的 ' + missingEmpty.length + ' 行空时间轴，请核对间奏位置。');
       }
-      const result = diff(base, t ?? other);
+      const result = diff(base, t ?? other, t !== null && !input.adjust);
       summary = result.summary;
+      details = result.details;
       result.issues.forEach(n => notes.add(n));
-      if (t !== null && result.issues.length && result.orig.length && result.orig.length === result.trans.length) {
+      if (t !== null && result.orig.length && result.orig.length === result.trans.length &&
+          details.some(d => d.kind === 'missing' || d.kind === 'extra') && !details.some(d => d.kind === 'order')) {
         realigned = align(result.trans.map(r => r.text), base);
       }
     } else if (other && base && timed !== timedText(other)) notes.add('原译只有一栏带时间轴，无法按时间对应');
     else if (other && base && count(base) !== count(other)) notes.add('原译行数不同，请核对');
     else if (!base && other) notes.add('缺少原文，暂时无法核对译文时间');
-    return { text: [original, t], notes: [...notes], summary, realigned };
+    if (base && t && !input.adjust) {
+      const body = text => text.split('\n').map(s => s.trim().replace(prefix, '').trim())
+        .filter(s => s && !metadata.test(s) && !offsetTag.test(s)).join('\n');
+      const source = body(base);
+      if (source && source === body(t)) notes.add('译文内容与原文完全相同，请检查是否重复导入了原文。');
+    }
+    return { text: [original, t], notes: [...notes], summary, realigned, details };
   }
 
   // Quill 的 getText 始终包含结尾换行。不要用 DOM、execCommand 或 api 来源代替用户事件。
@@ -479,7 +545,8 @@
     f.q.setText(text.endsWith('\n') ? text + '\n' : text, 'user');
   }
 
-  async function commit(get, before, values) {
+  async function commit(get, before, values, checkQueue) {
+    checkQueue?.();
     unchanged(before, get());
     const indexes = [];
     values.forEach((value, i) => {
@@ -491,6 +558,7 @@
     const written = [];
     try {
       for (let idx = 0; idx < indexes.length; idx++) {
+        checkQueue?.();
         const i = indexes[idx];
         const f = get()[i];
         if (!sameField(before[i], f) || f.read() !== before[i].text) fail(labels[i] + '栏在写入前发生变化');
@@ -503,6 +571,7 @@
         if (idx + 1 < indexes.length) await pause(140);
       }
       await pause(140);
+      checkQueue?.();
       const after = freeze(get());
       if (after.length !== before.length || before.some((b, i) => !sameField(b, after[i]) || after[i].text !== (values[i] ?? b.text))) {
         fail('重渲染后内容或锁定状态发生变化');
@@ -595,8 +664,15 @@
     return [...found];
   }
 
+  function setFormText(el, value) {
+    const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
   function fillWiki(data, guard) {
-    const report = [], verify = [];
+    const report = [], verify = [], edits = [];
     for (const [key, names] of Object.entries(textFields)) {
       const value = data[key];
       if (!value) continue;
@@ -612,10 +688,8 @@
       if ((el.tagName === 'INPUT' && value.includes('\n')) || (el.maxLength >= 0 && value.length > el.maxLength)) {
         report.push(name + '格式或长度不符，未填'); continue;
       }
-      const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      setFormText(el, value);
+      edits.push({ el, value, name, key });
       verify.push([name, () => el.isConnected && el.value === value]);
     }
     if (data.coverType) {
@@ -636,7 +710,8 @@
         else report.push(name + '回读不符，请手动核对');
       }
       if (ok.length) report.unshift('已填并回读 ' + ok.join('、'));
-      return report;
+      return { report, edits: edits.filter(({el,value}) => el.isConnected && el.value === value),
+        manual: ok.includes('原/翻唱') };
     };
   }
 
@@ -669,14 +744,22 @@
   const CSS = `
     :host{all:initial;display:block;margin:14px 0 0;font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:#222630;--edge:#e3e5ea;--muted:#646b78;--red:#ce2833}
     *{box-sizing:border-box} [hidden],output:empty{display:none!important}
-    section{border:1px solid var(--edge);border-bottom:0;border-radius:12px 12px 0 0;background:#fff;container-type:inline-size}
+    :host>section{border:1px solid var(--edge);border-bottom:0;border-radius:12px 12px 0 0;background:#fff;container-type:inline-size}
+    .recordings{margin-top:10px}
+    .recordings>section{padding:12px;background:white;border:1px solid var(--edge);border-radius:8px}
+    .recordings button{white-space:normal}
     section.drag{outline:2px dashed var(--red);outline-offset:2px;background:#fff6f6}
     .row,.tools,.rail,.head,.primaryLine,.columns,.col,.colMain{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
     .row{margin-top:10px}.row:first-child{margin-top:0}
-    .tools{padding:14px 16px 12px;gap:10px 14px}
-    .head{font-size:16px;font-weight:650;letter-spacing:.2px;gap:7px;margin-right:3px}
-    .head svg{color:var(--red);width:21px;height:21px}
-    .primaryLine{gap:7px}.rail{margin-left:auto;gap:3px}
+    .tools{padding:12px 15px;gap:10px}
+    .head{font-size:15px;font-weight:650;gap:7px}
+    .head svg{color:var(--red);width:20px;height:20px}
+    .primaryLine{gap:6px;margin-left:auto}
+    .primaryLine button{min-height:34px;padding:6px 11px}
+    .primaryLine :is([data-action=lrc],[data-action=undo],.moreTools){border-color:transparent;color:#505965}
+    .primaryLine :is([data-action=lrc],[data-action=undo],.moreTools):enabled:hover,.moreTools[aria-expanded=true]{background:#f5f6f8;border-color:transparent;color:#202631}
+    .moreTools:after{content:"";border:solid currentColor;border-width:0 1.5px 1.5px 0;width:5px;height:5px;transform:rotate(45deg);margin:-3px 0 0 3px}
+    .moreTools[aria-expanded=true]:after{transform:rotate(225deg);margin-top:3px}
     svg{width:16px;height:16px;flex:none;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
     button,input,select,textarea{background:#fff;border:1px solid #d9dce2;border-radius:7px;padding:6px 11px;color:inherit;font:inherit;max-width:100%}
     button,summary{display:inline-flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;font-weight:500;white-space:nowrap;min-height:33px}
@@ -687,10 +770,8 @@
     summary{padding:6px 9px;color:#454e5d;border-radius:7px;list-style:none}
     summary::-webkit-details-marker{display:none}
     summary:after{content:"";border:solid currentColor;border-width:0 1.5px 1.5px 0;width:5px;height:5px;transform:rotate(45deg);margin:-3px 0 0 3px}
-    details[open] summary:after{transform:rotate(225deg);margin:3px 0 0 3px}
-    summary:hover,details[open] summary{background:#f0f2f5;color:#171e2b}
-    summary.aiTab{border:1px solid #e2e5eb;background:#f8f9fb;color:#2c3442;padding:5px 10px}
-    summary.aiTab:hover,details[open] summary.aiTab{background:#eef1f6;border-color:#cfd5df;color:#171e2b}
+    details[open]>summary:after{transform:rotate(225deg);margin:3px 0 0 3px}
+    summary:hover,details[open]>summary{background:#f0f2f5;color:#171e2b}
     .aiBadge{font-size:11px;line-height:1.2;padding:1px 6px;border-radius:99px;background:#fff;border:1px solid #dcdfe6;color:#646b78;font-weight:500}
     .aiBadge.ok{background:#eef8f4;border-color:#b7dfc9;color:#186047}
     .pureAlert{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fff8eb;border:1px solid #f0d7a7;color:#7a4b0b;font-size:12.5px}
@@ -698,27 +779,29 @@
     .pureAlert button{min-height:27px;padding:3px 9px;font-size:12px}
     .aiHint{flex:1;min-width:220px;width:auto!important}
     .aiOpt{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#454e5d;cursor:pointer;white-space:nowrap}
-    .rail details,.rail{display:contents}
-    .tools details::details-content{display:contents}
-    .tools details:not([open])>.tray{display:none}
-    .tools details:first-child summary{margin-left:auto}
-    .tray{order:4;width:100%;padding:12px 14px;border-radius:8px;background:#f7f8fa;overflow-wrap:anywhere}
-    .guide{display:flex;align-items:center;flex-wrap:wrap;gap:5px 16px;margin:0 17px 12px;color:var(--muted);font-size:12px}
-    .state{margin-left:auto}.state[data-alert=true]{color:#a3440c}
+    .rail{width:100%;padding-top:9px;border-top:1px solid var(--edge);gap:5px 3px}
+    .rail>details{display:contents}
+    .rail>details::details-content{display:contents}
+    .rail>details:not([open])>.tray{display:none}
+    .tray{order:4;width:100%;padding:11px 13px;border-radius:8px;background:#f7f8fa;overflow-wrap:anywhere}
+    .state{margin:0 15px 10px;color:#924813;font-size:12px;overflow-wrap:anywhere}
     .dim{color:var(--muted);font-size:12px}.tray .dim{margin:5px 0;overflow-wrap:anywhere}
     .columns{gap:0;flex-wrap:nowrap;border-top:1px solid var(--edge)}
-    .col{flex:1;min-width:0;gap:6px 12px;padding:10px 16px;background:#fcf7f7;--accent:#bd2532;align-self:stretch}
-    .col+.col{border-left:1px solid var(--edge);background:#f2f9f8;--accent:#126f6e}
+    .col{flex:1;min-width:0;gap:4px 10px;padding:6px 15px;background:#fafafb;--accent:#be2833;align-self:stretch}
+    .col+.col{border-left:1px solid var(--edge);--accent:#126f6e}
     .columns.dual .col:first-child{flex:0 0 calc(50% - var(--gutter,14.5px))}
-    .colMain{gap:6px 10px}.col strong{font-size:15px;letter-spacing:.2px;display:inline-flex;align-items:center;gap:8px}
-    .col strong:before{content:"";width:4px;height:16px;border-radius:2px;background:var(--accent)}
+    .colMain{gap:3px 9px;min-width:0;overflow-wrap:anywhere}.col strong{font-size:14px;display:inline-flex;align-items:center;gap:7px}
+    .col strong:before{content:"";width:3px;height:13px;border-radius:3px;background:var(--accent)}
     .col.active strong{color:var(--accent)}.col.active{box-shadow:inset 0 -2px var(--accent)}
     .col.locked{background:#f3f4f6;--accent:#606977}
     .col .stats,.col .mode{font-size:12px;color:#646b78;font-variant-numeric:tabular-nums}
     .col .mode{display:inline-flex;align-items:center;gap:4px}
     .col .mode svg{width:13px;height:13px}
     .col .mode:empty{display:none}.col.active .mode{color:var(--accent)}
-    .col button{margin-left:auto;min-height:27px;padding:3px 9px;background:#ffffffbd;color:var(--accent);border-color:#00000015;font-size:12px}
+    .col button{margin-left:auto;min-height:28px;padding:3px 7px;background:transparent;color:#646b78;border-color:transparent;font-size:12px}
+    .col button svg{width:15px;height:15px}
+    .columns.dual .col button{font-size:0;gap:0}
+    .col button:hover,.col button:focus-visible{background:#fff}
     .col button+button{margin-left:0}
     .columns:not(.dual) .colMain{margin-right:auto}
     .columns:not(.dual) .col [data-action=trans]{color:#126f6e}
@@ -741,16 +824,116 @@
     .aiFields.results button{float:right;margin:4px 0 4px 12px;font-size:12px}
     .aiFields.results pre{margin:10px 0}
     [data-action=aiConfig]{margin-left:auto}
+    .aiSettings{margin-top:10px;padding:10px 12px;background:white;border:1px solid var(--edge);border-radius:8px;font-size:12px;overflow-wrap:anywhere}
+    .aiSettings iframe{display:block;border:0;width:100%;height:278px;background:white}
+    .aiSettings .dim{margin:3px 0 0}
     :focus-visible{outline:2px solid #185abc;outline-offset:2px}
-    @container(max-width:840px){.tools{gap:7px}.tools details:first-child summary{margin-left:0}.col{padding:9px}.head{margin-right:auto}.rail:before{content:"";flex-basis:100%;height:0}.guide{margin-inline:10px}}
-    @container(max-width:560px){.head{width:100%}.tools{padding:10px}.state{margin-left:0}.colMain{gap:4px}.col strong{font-size:14px}.col button{margin-left:0}.tools summary{font-size:12px;padding:4px}.primaryLine button{padding:5px 7px}.rail:before{display:none}}
+    .rail>details>summary{min-height:31px;padding:5px 9px;font-size:13px}
+    .rail>details>summary:after{display:none}
+    .rail>details[open]>summary{background:#fff0ef;color:#b5222c}
+    .aiBadge{max-width:130px;overflow:hidden;text-overflow:ellipsis}
+    .tray [data-ai-song]{flex:1;min-width:115px}
+    .tray .aiScope{gap:8px 12px}.aiScope input[type=search]{width:155px}
+    .tray .terms{margin-top:8px}
+    .terms textarea{margin-top:5px;font-size:12.5px;min-height:55px}
+    .tray .terms summary{padding:0;min-height:24px}
+    .assistHost:not(:has(button:not([hidden]))){display:none}
+    .preview{padding:0;border:1px solid var(--edge);margin-inline:14px;overflow:hidden}
+    .preview .row{margin:0;padding:9px 10px;gap:6px}
+    .preview button{padding:4px 9px;font-size:12.5px;min-height:29px}
+    .preview .compareTitle{font-weight:650;margin-right:auto}
+    .preview .compareTop{background:#f6f7f9;border-bottom:1px solid var(--edge)}
+    .preview .source{padding:0 10px;border-block:1px solid var(--edge)}
+    .checkReport output{margin:3px 0 7px}
+    .source summary{padding:4px 0;font-size:12px;min-height:28px}
+    .source pre{padding:6px 0 10px}
+    .preview .editnote{margin-left:auto}
+    .pairScroll{max-height:316px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+    .pair{display:grid;grid-template-columns:95px minmax(0,1fr) 28px minmax(0,1fr) 86px;align-items:center;padding:4px 8px;gap:4px;border-bottom:1px solid #edf0f3}
+    .pair:last-child{border-bottom:0}.pair.headings{font-size:12px;color:#5e6676;font-weight:600;padding-block:6px;position:sticky;top:0;background:#fff;z-index:1}
+    .pair.headings span:nth-child(2){color:#ad2732}.pair.headings span:nth-child(4){color:#126f6e}
+    .pair .mark{font:12px/1.5 ui-monospace,Consolas,monospace;color:#596375;white-space:pre-line}
+    .pair .mark button{font:inherit;padding:0 3px;background:transparent;border:0;min-height:22px}
+    .pair .mark button:hover{text-decoration:underline}.pair.warn{background:#fff9ee}
+    .pair .stateLabel{color:#17776c;font-size:12px;text-align:center}.pair.warn .stateLabel{color:#9e5400}
+    .pair textarea{font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;min-height:30px;resize:vertical;padding:4px 5px;overflow-wrap:anywhere;background:transparent;border-color:transparent;resize:none}
+    .pair textarea:enabled:not(:read-only):hover,.pair textarea:focus{border-color:#ccd4de;background:#fff}
+    .pair textarea:read-only{color:#576171}.pair textarea.changed{background:#edf9f5}
+    .pair .swap{min-height:25px;padding:0;border-color:transparent;background:transparent;color:#7b8391}
+    .pair .swap:hover{border-color:var(--edge);background:white}
+    @media(hover:hover) and (pointer:fine){.pair:not(:hover):not(:focus-within) .swap{opacity:0}}
+    .pair .swap:disabled{visibility:hidden}
+    .pairPager,.pairHint{font-size:12px;color:var(--muted);padding:6px 10px;border-top:1px solid var(--edge)}
+    .pairPager{display:flex;align-items:center;gap:7px}.pairPager span{margin-right:auto}
+    .pairHint:empty{display:none}
+    .rail>details>summary svg{width:15px;height:15px}
+    .tray{min-width:0;max-width:100%;border:1px solid #ebedf1;margin:3px 0}
+    .health:not(:has(button:not([hidden]))){display:none}
+    .health button{font-size:12px;min-height:26px;padding:2px 5px;background:transparent;border-color:transparent;color:#915216}
+    .health button:before{content:"";width:6px;height:6px;background:#db8729;border-radius:50%}
+    .health button:hover{background:#fff6e8;border-color:transparent}
+    .health button[data-tone=error]{color:#a82230}
+    .health button[data-tone=error]:before{background:currentColor}
+    .pairFilter{width:138px;min-width:80px;padding:4px 7px;font-size:12px}
+    .pairFilter:focus{width:175px}
+    .pairHint .note{margin-top:5px;color:#8e4b10}
+    .pair.warn .stateLabel{overflow-wrap:anywhere;line-height:1.45}
+    .pair .stateLabel:focus{outline-offset:1px}
+    .aiFields.results.versions{max-height:320px;padding:0 10px}
+    .aiFields .versionRow{display:grid;gap:2px 12px;grid-template-columns:minmax(0,1fr) auto;align-items:center;font-size:12.5px}
+    .versionRow b{font-weight:600;overflow-wrap:anywhere}.versionRow .versionActions{grid-area:1/2/4/3;display:flex;flex-direction:column;align-items:stretch;gap:5px}
+    .versionRow .versionHead{display:flex;align-items:center;gap:5px 9px;flex-wrap:wrap}
+    .versionHead span{font-weight:600;color:#116e69;background:#edf7f6;border-radius:5px;font-size:12px;padding:2px 6px}
+    .versionHead span.caution{color:#8c4a09;background:#fff5e5}
+    .aiFields .versionRow .versionActions button{margin:0;float:none;min-height:27px;padding:3px 7px}
+    .versionRow .why{color:#704327;font-size:12px}
+    .versionRow .dim,.versionRow .why{margin:0;grid-column:1}
+    .tray .searchTerm{min-width:140px;width:auto;flex:1}
+    @container(max-width:520px){
+      .aiFields .versionRow{display:flex;flex-direction:column;align-items:stretch;gap:4px}
+      .versionRow .versionActions{flex-direction:row;flex-wrap:wrap}
+      .tools .rail>details>summary{min-height:34px;padding:4px 7px}
+      .primaryLine button[data-action=lrc],.primaryLine button[data-action=undo]{font-size:0;gap:0;min-width:32px}
+      .primaryLine button:is([data-action=auto],[data-action=check]) svg{display:none}
+      .colMain{gap:3px 6px}.col{gap:3px}.columns.dual .col button{padding-inline:4px}
+      .col .stats{font-size:11px}
+      .pairFilter,.pairFilter:focus{width:112px;flex:1}
+      .preview .compareTop{gap:6px 10px}
+    }
+    @container(max-width:700px){.head{display:none}.tools{padding:10px;gap:5px}.primaryLine{gap:4px}.primaryLine button{padding:5px 8px}.col{padding:6px 9px}}
+    @container(max-width:610px){
+      .tools{padding:9px;gap:4px}
+      .tools summary{font-size:12px;padding-inline:5px}
+      .preview{margin-inline:8px}.pair{grid-template-columns:minmax(0,1fr) 26px minmax(0,1fr);padding:5px 6px;gap:2px}
+      .pair .mark{grid-area:1/1/2/3;white-space:normal}.pair .stateLabel{grid-area:1/3/2/4;text-align:right}
+      .pair textarea,.pair .swap{grid-row:2}
+      .pair.headings span:first-child,.pair.headings span:last-child{display:none}
+      .aiHint{min-width:140px}
+      .primaryLine button{padding-inline:7px;font-size:12px}
+      .primaryLine svg{width:16px;height:16px}
+      .health button{padding-inline:3px}
+      .tools:not(:has(.health button:not([hidden]))) .primaryLine{flex:1;justify-content:space-between}
+      .aiScope label{white-space:normal}
+    }
+    @container(max-width:380px) {
+      .primaryLine{gap:2px}
+      .primaryLine button{padding-inline:5px}
+      .col{padding-inline:6px}
+      .columns.dual .col .stats{display:none}
+      .tray .aiScope>label,.tray .aiScope input[type=search]{flex:1 0 135px}
+      .tray .aiScope input[type=search]{max-width:100%}
+    }
   `;
 
   const icons = {
+    queue: 'M3 6l2 2 3-4M3 13l2 2 3-4M3 20l2 2 3-4M12 6h9M12 13h9M12 20h9',
     wave: 'M3 10v4m4-9v14m5-17v20m5-15v10m4-7v4',
     upload: 'M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5',
     check: 'M20 12a8 8 0 1 1-4-7M9 11l3 3 9-10',
     undo: 'M8 5 3 10l5 5M3 10h10a7 7 0 0 1 7 7v2',
+    search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
+    history: 'M3 4v6h6M3 10a9 9 0 1 1 1.5 7M12 7v5l3 2',
+    download: 'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
     clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v6l3 2',
     book: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
     star: 'M10 3C9 9 8 11 2 12c6 1 7 3 8 9 1-6 2-8 8-9-6-1-7-3-8-9ZM19 2v6m-3-3h6',
@@ -775,7 +958,9 @@
     return el;
   }
 
-  function panel(target) {
+  // @editor-modules
+
+  function panel(target,songId) {
     const bar = document.createElement('div');
     bar.id = BAR;
     const root = bar.attachShadow({ mode: 'open' });
@@ -796,25 +981,52 @@
       return el;
     }
     const tools = node(box, 'div', '', { className: 'tools' });
-    const title = node(tools, 'strong', '歌词编辑', { className: 'head' });
+    const title = node(tools, 'strong', '歌词助手', { className: 'head', title:'歌曲 ID '+songId });
     icon(title, 'wave');
+    const healthHost = node(tools,'span','',{className:'health'});
     const actions = node(tools, 'div', '', { className: 'primaryLine' });
-    icon(button(actions, 'auto', '选择文件', true), 'upload');
+    const auto = button(actions, 'auto', '导入文件', true);
+    auto.title='可拖入歌词或字幕，双语自动分栏';
+    icon(auto, 'upload');
     icon(button(actions, 'check', '校对原译'), 'check');
-    icon(button(actions, 'undo', '撤销'), 'undo');
+    icon(button(actions, 'undo', '撤销歌词'), 'undo');
+    icon(button(actions, 'lrc', '导出 LRC'), 'download');
+    buttons.lrc.title = '导出 LRC';
     button(actions, 'retry', '一键重试', true).hidden = true;
-    const rail = node(tools, 'div', '', { className: 'rail' });
+    button(actions, 'aiStop', '停止翻译').hidden = true;
+    const toggle = node(actions, 'button', '更多', {type:'button',className:'moreTools',title:'投稿队列、同曲、AI、时间轴、草稿、百科和设置'});
+    const rail = node(tools, 'div', '', { className: 'rail', id:'extraTools', hidden:true });
+    toggle.setAttribute('aria-controls',rail.id);
+    toggle.setAttribute('aria-expanded','false');
+    function expand(open) {
+      rail.hidden = !open;
+      toggle.setAttribute('aria-expanded', String(open));
+      if (!open) for (const item of rail.children) item.open = false;
+    }
+    toggle.onclick = () => expand(rail.hidden);
+    tools.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || e.defaultPrevented || rail.hidden ||
+          !(rail.contains(e.target) || e.target === toggle) ||
+          e.target.matches('input, textarea, select, [contenteditable], audio')) return;
+      expand(false);
+      toggle.focus();
+      e.stopPropagation();
+    });
     function drawer(name, symbol) {
       const details = node(rail, 'details');
-      icon(node(details, 'summary', name), symbol);
-      details.addEventListener('toggle', () => {
-        if (details.open) for (const other of rail.querySelectorAll('details')) if (other !== details) other.open = false;
-      });
+      details.setAttribute('name','lyric-tools');
+      const tab = node(details, 'summary', name);
+      icon(tab, symbol);
+      function selectTab() {
+        if (rail.hidden) expand(true);
+        for (const other of rail.children) if (other !== details) other.open = false;
+      }
+      // 兼容未实现 details 分组的环境。先处理当前点击，防止上一项延迟到达的 toggle 关闭新面板。
+      tab.addEventListener('click', e => { if (!details.open && !e.defaultPrevented) selectTab(); });
+      details.addEventListener('toggle', () => { if (details.open) selectTab(); });
       return node(details, 'div', '', { className: 'tray' });
     }
-    const guide = node(box, 'div', '', { className: 'guide' });
-    const hint = node(guide, 'span');
-    const state = node(guide, 'span', '', { className: 'state' });
+    const state = node(box, 'div', '', { className: 'state', hidden:true });
     const pureAlert = node(box, 'div', '', { className: 'pureAlert', hidden: true });
     const pureText = node(pureAlert, 'span');
     button(pureAlert, 'unpure', '取消纯音乐标记', true);
@@ -822,19 +1034,40 @@
     button(pureAlert, 'reportPage', '去歌词报错页');
     const accept = '.lrc,.srt,.vtt,.ass,.ssa,.ttml,.xml,.txt,.wiki.json';
     const file = node(box, 'input', '', { type: 'file', accept, hidden: true, multiple: true });
+    box.prepend(file);
     const status = node(box, 'output');
     status.setAttribute('aria-live', 'polite');
     const preview = node(box, 'div', '', { className: 'preview', hidden: true });
-    const sample = node(preview, 'pre');
+    const switches = row(preview);
+    button(switches, 'asOrig', '改为仅导原文');
+    button(switches, 'asTrans', '改为仅导译文');
+    button(switches, 'asBoth', '恢复自动分栏');
+    button(switches, 'swapFiles', '交换两个文件');
+    button(switches, 'asBi', '首行原文，其余译文');
+    button(switches, 'asMono', '多行合为单语');
+    const grid = node(preview, 'div');
+    const source = node(preview, 'details', '', { className: 'source' });
+    const sourceLabel = node(source, 'summary', '完整文本');
+    const checkReport = node(source,'div','',{className:'checkReport'});
+    const sample = node(source, 'pre');
     const confirmRow = row(preview);
     button(confirmRow, 'confirm', '确认写入', true);
     button(confirmRow, 'align', '按原文时间重新预览');
+    button(confirmRow, 'normalize', '统一标签和空轴');
     button(confirmRow, 'cancel', '取消');
+    const queueHost = drawer('投稿队列','queue');
+    const reference = drawer('同曲与资料', 'search');
+    const queryRow = row(reference);
+    const searchTerm = node(queryRow,'input','',{type:'search',className:'searchTerm',maxLength:150,placeholder:'当前歌名、歌手或别名'});
+    searchTerm.setAttribute('aria-label','同曲检索关键词');
+    button(queryRow,'aiSameSong','搜站内同曲',true);
+    button(queryRow, 'aiCatalog', '多源查版本');
+    button(queryRow, 'aiComments', '热评参考');
     const ai = drawer('AI 助手', 'star');
-    const aiSummary = ai.previousElementSibling;
-    aiSummary.className = 'aiTab';
-    const aiBadge = node(aiSummary, 'span', '待配置', { className: 'aiBadge' });
+    const demo = document.documentElement.dataset.ncmWikiAi === 'demo' &&
+      !/(^|\.)music\.163\.com\.?$/i.test(location.hostname);
     const timing = drawer('时间轴', 'clock');
+    const draftHost = drawer('草稿', 'history');
     const meta = drawer('百科资料', 'book');
     const metaRow = row(meta);
     button(metaRow, 'wiki', '选择 .wiki.json');
@@ -842,64 +1075,115 @@
     const report = node(meta, 'div', '', { className: 'dim', hidden: true });
     const tags = node(meta, 'div');
     const aiTop = row(ai);
-    node(aiTop, 'strong', '当前歌曲');
     const aiSong = node(aiTop, 'span', '', { className: 'dim' });
     aiSong.dataset.aiSong = '';
-    button(aiTop, 'aiConfig', '配置 API');
-    const aiActions = row(ai);
-    button(aiActions, 'aiRun', '联网查资料', true);
-    button(aiActions, 'aiCatalog', '多源查版本');
-    button(aiActions, 'aiListen', '听当前歌对轴');
-    button(aiActions, 'aiAudio', '本地音频对轴');
-    button(aiActions, 'aiTranslate', 'AI 译当前原词');
-    button(aiActions, 'aiComments', '热评参考');
-    button(aiActions, 'aiSameSong', '搜站内同曲');
-    const aiCtxRow = row(ai);
-    const aiHint = node(aiCtxRow, 'input', '', { type: 'search', className: 'aiHint', placeholder: '可选：风格、语气或专有名词说明（如：口语化、保留专有名词）' });
+    const aiBadge = node(aiTop, 'span', '待配置', { className: 'aiBadge' });
+    const configLabel = demo ? '配置示例' : '配置 API';
+    const configButton = button(aiTop, 'aiConfig', configLabel);
+    const aiSettings = node(ai,'div','',{className:'aiSettings',id:'lyricAiSettings',hidden:true});
+    aiSettings.dataset.aiSettings='';
+    configButton.setAttribute('aria-controls',aiSettings.id);
+    configButton.setAttribute('aria-expanded','false');
+    function toggleConfig() {
+      aiSettings.hidden = !aiSettings.hidden;
+      configButton.textContent = aiSettings.hidden ? configLabel : '收起设置';
+      configButton.setAttribute('aria-expanded',String(!aiSettings.hidden));
+      if (aiSettings.hidden) {
+        aiSettings.replaceChildren();
+        return;
+      }
+      if (demo) {
+        node(aiSettings,'strong','Harbor Walk · 内置双语对照');
+        node(aiSettings,'div','示例只匹配本页预设原句，不需要密钥。安装扩展或油猴脚本后，可在这里设置接口地址和模型。',{className:'dim'});
+      } else if (!aiSettings.childElementCount) {
+        node(aiSettings,'span','设置尚未载入。请刷新当前页后再试。');
+      }
+    }
+    const aiScope = row(ai);
+    aiScope.classList.add('aiScope');
+    const scope = select(aiScope, '范围', { missing: '只补缺译', selected: '指定行重译', all: '全文重译' });
+    const ranges = node(aiScope, 'input', '', { type: 'search', placeholder: '行号，如 2-5, 8', hidden: true, maxLength: 2000 });
+    ranges.setAttribute('aria-label', '原文行号或范围');
+    scope.dataset.scope = '';
+    ranges.dataset.ranges = '';
+    scope.addEventListener('change', () => { ranges.hidden = scope.value !== 'selected'; });
+    button(aiScope, 'aiTranslate', demo ? '试填示例译文' : '翻译原词', true);
+    const assistHost = node(aiScope, 'span', '', {className:'assistHost'});
+    button(aiScope, 'aiRun', '联网查资料').hidden = demo;
+    button(aiScope, 'aiAudio', '选择音频转写').hidden = demo;
+    const termBlock = node(ai, 'details', '', { className: 'terms', hidden:demo });
+    const termTitle = node(termBlock, 'summary', '风格、术语和热评');
+    const aiCtxRow = row(termBlock);
+    const aiHint = node(aiCtxRow, 'input', '', { type: 'search', className: 'aiHint', placeholder: '翻译风格或专有名词说明' });
     aiHint.dataset.aiHint = '';
     const aiCommentsOpt = node(aiCtxRow, 'label', '', { className: 'aiOpt' });
     const aiUseComments = node(aiCommentsOpt, 'input', '', { type: 'checkbox' });
     aiUseComments.dataset.aiComments = '';
-    aiCommentsOpt.append('翻译/听歌参考热评');
-    node(ai, 'div', '多源查版本、热评参考、搜站内同曲均免密钥；其余功能使用自配的兼容接口，不自动提交。', { className: 'dim' });
-    const aiMessage = node(ai, 'div', '', { className: 'dim' });
+    aiCommentsOpt.append('翻译或转写参考热评');
+    aiHint.maxLength = 300;
+    aiHint.setAttribute('aria-label', '翻译风格与背景');
+    const terms = node(termBlock, 'textarea', '', { placeholder: '本曲术语表，每行一条，如 North Pier = 北码头', maxLength: 2200 });
+    terms.setAttribute('aria-label', '本曲术语表');
+    termBlock.oninput = () => {
+      const active = [aiHint.value.trim() && '提示',terms.value.trim() && '术语',aiUseComments.checked && '热评'].filter(Boolean);
+      termTitle.textContent = active.length ? '已启用' + active.join('、') : '风格、术语和热评';
+    };
+    node(ai, 'div', demo ? '用内置译文试填，不联网、不调用 AI。确认后才会写入。' :
+      '翻译会发送所选原词，转写会发送完整音频。两者都会附上已启用的提示。', { className: 'dim' });
+    const aiResults = node(ai, 'div');
+    const aiMessage = node(aiResults, 'div', '', { className: 'dim' });
     aiMessage.setAttribute('role', 'status');
-    const aiFields = node(ai, 'div', '', { className: 'aiFields' });
-    const aiApply = row(ai);
+    const aiFields = node(aiResults, 'div', '', { className: 'aiFields' });
+    const aiApply = row(aiResults);
     button(aiApply, 'aiApply', '填入所选项', true);
     button(aiApply, 'aiDownload', '下载 LRC 草稿');
     button(aiApply, 'aiCancel', '放弃建议');
     aiApply.hidden = true;
-    const settings = drawer('更多工具', 'more');
+    const settings = drawer('设置与导出', 'more');
     const options = row(settings);
     const encoding = select(options, '编码', { auto: '自动', 'utf-8': 'UTF-8', gb18030: 'GBK / GB18030', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', big5: 'Big5' });
     const lines = select(options, '多行', { auto: '自动分辨', mono: '合并为单语', bi: '首行原文，其余译文' });
     const order = select(options, '双文件', { auto: '按文件名判断', normal: '原文在前', reverse: '译文在前' });
+    const quickLabel = node(options, 'label', '', { className: 'aiOpt' });
+    const quick = node(quickLabel, 'input', '', { type: 'checkbox' });
+    quick.dataset.quick = '';
+    quickLabel.append('快速导入（无提示时跳过预览）');
+    const standardTip = auto.title;
+    quick.onchange = () => {
+      auto.lastChild.textContent = quick.checked ? '快速导入' : '导入文件';
+      auto.title = quick.checked ? '无风险提示时直接写入，不显示预览' : standardTip;
+    };
     const time = row(timing);
     const delta = node(node(time, 'label', '平移（秒） '), 'input', '', { type: 'number', step: '0.01', value: '0' });
     button(time, 'shift', '平移');
     const ratio = node(node(time, 'label', '时间倍率 '), 'input', '', { type: 'number', step: '0.001', min: '0.001', value: '1' });
     button(time, 'scale', '缩放');
-    node(time, 'span', '正数延后，负数提前。只调整可编辑栏。', { className: 'dim' });
+    node(time, 'span', '正数延后，负数提前。仅调整可编辑栏。', { className: 'dim' });
+    const audioHost = node(timing,'div','',{className:'recordings'});
     const more = row(settings);
     button(more, 'copy', '复制原文');
-    button(more, 'lrc', '导出 LRC');
     button(more, 'srt', '导出 SRT');
     button(more, 'notice', '定位发布须知');
     button(more, 'agree', '已阅读，勾选须知');
-    const lookup = row(settings);
+    const lookup = row(reference);
     const id = node(lookup, 'input', '', { type: 'text', inputMode: 'text', placeholder: '原曲 ID 或网易云链接' });
     id.setAttribute('aria-label', '原曲数字 ID');
     button(lookup, 'fetch', '读取站内歌词');
-    node(lookup, 'span', '支持直接粘贴歌曲链接或数字 ID，只在点击时请求网易云。', { className: 'dim' });
+    if (demo) {
+      for (const el of [queryRow,lookup]) el.hidden = true;
+      node(reference,'span','离线演示不提供联网检索。安装后可在这里查同曲、版本和热评。',{className:'dim'});
+    }
     const columns = node(box, 'div', '', { className: 'columns' });
-    const heads = ['原文歌词', '歌词译文'].map((name, i) => {
+    const heads = ['原文', '译文'].map((name, i) => {
       const col = node(columns, 'div', '', { className: 'col' });
       const main = node(col, 'div', '', { className: 'colMain' });
       node(main, 'strong', name);
       const stats = node(main, 'span', '', { className: 'stats' });
       const mode = node(main, 'span', '', { className: 'mode' });
-      button(col, i ? 'trans' : 'orig', '导入' + labels[i]);
+      const choose = button(col, i ? 'trans' : 'orig', '导入' + labels[i]);
+      choose.title = '仅导入' + labels[i];
+      choose.setAttribute('aria-label',choose.title);
+      icon(choose,'upload');
       if (!i) button(col, 'add', '＋ 添加译文栏');
       return { col, stats, mode };
     });
@@ -907,7 +1191,9 @@
     target.dataset.ncmEditors = 'on';
     target.before(bar);
     return { bar, root, box, buttons, state, status, preview, sample, file, accept, lines, encoding, order, delta, ratio, id, meta, report, tags,
-      pageStyle, columns, heads, hint, ai, aiBadge, aiSong, aiHint, aiUseComments, aiFields, aiMessage, aiApply, pureAlert, pureText };
+      pageStyle, columns, heads, assistHost, checkReport, sourceLabel, ai, aiBadge, aiSong, aiHint, aiUseComments, aiFields, aiMessage, aiApply, pureAlert, pureText,
+      reference, aiResults, draftHost, grid, switches, source, quick, scope, ranges, terms,
+      searchTerm, audioHost, healthHost, queueHost, expand, aiSettings, toggleConfig, demo };
   }
 
 
@@ -973,14 +1259,19 @@
   }
 
   function mount(target, songId, key, locationKey) {
-    const ui = panel(target);
+    const ui = panel(target,songId);
     const cleanup = new Set();
     const controller = new AbortController();
     const { signal } = controller;
-    let busy = false, undo = null, pending = null, picker = null, previous = [], retry = null;
+    let busy = false, writing = false, undo = null, formUndo = null, pending = null, picker = null, previous = [], retry = null;
+    let dirty = false, durationMs = null;
     const waiting = '原文锁定且为空，可能正在审核或加载，暂时无法核对译文，请等待原文可见';
     const noTemplate = f => f?.locked && !f.el.textContent.trim() && !f.read().trim();
     const say = (message, level = '') => {
+      if (ui.checkReport.contains(ui.status)) {
+        ui.preview.before(ui.status);
+        ui.sourceLabel.textContent = '完整文本';
+      }
       ui.status.textContent = message;
       ui.status.dataset.level = level;
       ui.report.hidden = !ui.report.textContent || message.includes(ui.report.textContent);
@@ -995,10 +1286,93 @@
     }
 
     function clearPreview() {
+      if (ui.checkReport.contains(ui.status)) say('');
       pending = null;
+      dirty = false;
+      ui.grid.replaceChildren();
+      ui.source.hidden = false;
+      ui.source.open = false;
       ui.preview.hidden = true;
       ui.sample.textContent = '';
     }
+
+    const notify = (text,error=false) => say(text,error?'error':'');
+    const queue = createQueue({
+      container:ui.queueHost, songId, notify, currentTitle:()=>songInfo().name,
+      async inspectFile(f) {
+        if (f.size>limit) fail('单文件上限为 2 MiB');
+        const {text,encoding}=decode(await f.arrayBuffer(),'auto');
+        const result=parse(f.name,text);
+        return {name:f.name,text,summary:(result.plain?.length||result.orig.length)+' 行'+
+          (result.trans.length?' · 译文 '+result.trans.length+' 行':'')+' · '+encoding.toUpperCase()};
+      },
+      async openFiles(files,checkQueue) {
+        if (busy||dirty||pending&&!pending.checking) fail('请先处理当前预览或等待操作完成。');
+        const before=freeze(get());
+        if (!before.length || before[0].locked && before[1]?.locked) fail('本曲尚不可写。');
+        await load(files,'auto',before,checkQueue);
+        if (pending && !pending.checking) ui.queueHost.closest('details').open=false;
+        else fail(ui.status.textContent||'未建立预览，请检查文件与编辑栏。');
+      }
+    });
+    const queueTab=ui.queueHost.closest('details');
+    queueTab.addEventListener('toggle',()=>{if(queueTab.open)queue.refresh();},{signal});
+    const audio = createAudioAlign({container:ui.audioHost, songId, notify,
+      async previewTimes(mapper,label) {
+        if (busy||dirty||pending&&!pending.checking) fail('请先处理当前预览或等待操作完成。');
+        const before=freeze(get());
+        if (!before[0]?.text.trim()||!timedText(before[0].text)) fail('请先导入带时间轴的原稿。');
+        if (before.some(f=>f.locked&&f.text.trim())) fail('已有歌词包含锁定栏，不能同步调整两栏。');
+        const out=before.map(f=>!f.text.trim()||f.locked?null:transform(f.text,mapper));
+        if (!out.some((text,i)=>text!=null&&text!==before[i].text)) fail('计算结果与原时间相同，无需调整。');
+        await run(async()=>{
+          clearPreview();
+          await prepare(before,{original:out[0],translated:out[1]??null,adjust:true,notes:[label+'。请核对首句、间奏及结尾，再确认写入。']});
+          ui.audioHost.closest('details').open=false;
+        });
+      }
+    });
+    const health = createHealth({ui,signal,say,
+      read() {
+        const fields=get();
+        const preview=!!pending&&!pending.checking;
+        const texts=[0,1].map(i=>preview&&pending.result.text[i]!=null?pending.result.text[i]:fields[i]?.read()||'');
+        return {texts,dirty,preview,locked:busy||!!fields[1]?.locked,durationMs};
+      },
+      check(issues) {
+        run(async()=>{
+          if (!pending||pending.checking) {
+            clearPreview();
+            try { check(get()); }
+            catch(e) { say([e.message,...issues.slice(0,5).map(d=>labels[d.side]+'第 '+d.line+' 行 · '+d.message)].join('\n'),'warn');return; }
+          }
+          const filter=ui.grid.querySelector('[data-issues]');
+          if (filter&&!filter.disabled&&!filter.checked) filter.click();
+          ui.preview.scrollIntoView?.({block:'nearest'});
+        });
+      }
+    });
+
+    const drafts = createDrafts({
+      host: ui.draftHost, songId, say,
+      read() {
+        const fields = get();
+        if (!fields.length || writing) fail('编辑器正在更新，请稍后再试。');
+        return [fields[0].read(), fields[1]?.read() || ''];
+      },
+      preview(texts) {
+        if (dirty) fail('请先处理对照表中的修改。');
+        return run(async () => {
+          const before = freeze(get());
+          const values = texts.map((s,i) => before[i]?.locked || !s.trim() || s === before[i]?.text ? null : s);
+          if (values.every(s => s === null)) fail('可写栏没有需要恢复的文字。');
+          clearPreview();
+          await prepare(before, { original: values[0], translated: values[1], adjust: true, draft:true,
+            notes: ['恢复本曲草稿，只替换有草稿文字且可写的栏。请核对原译。'] });
+          ui.draftHost.closest('details').open = false;
+        });
+      }
+    });
 
     function songInfo() {
       const name = document.getElementById('songName')?.value?.trim() || '';
@@ -1011,29 +1385,45 @@
         song: ['网易云 ID ' + songId, name, artist, names('language')].filter(Boolean).join(' · ').slice(0,600)
       };
     }
-    let aiRequest, aiTimer, suggestions;
+    let aiRequest, aiTimer, suggestions, prepared;
     const aiDetails = ui.ai.closest('details');
+    const refDetails = ui.reference.closest('details');
+    ui.aiSettings.addEventListener('ncm-ai-state',()=>refresh(false),{signal});
     function identify() {
       const info = songInfo();
       ui.aiSong.textContent = info.song;
       ui.aiSong.dataset.query = info.query;
       ui.aiSong.dataset.songId = songId;
-      try {
-        const leftText = target.querySelector('.lyricEdits .ql-editor')?.textContent || '';
-        const leftField = target.querySelector('.lyricEdits .ql-editor');
-        const rawText = leftField ? field(leftField).read() : leftText;
-        const rows = rawText ? timeline(rawText, new Set()).filter(r => r.text).map(({ ms, text }) => ({ ms, text })) : [];
-        ui.aiSong.dataset.origLines = JSON.stringify(rows.slice(0, 1000));
-      } catch { ui.aiSong.dataset.origLines = '[]'; }
     }
-    aiDetails.addEventListener('toggle', () => {
-      if (aiDetails.open && !aiRequest && !suggestions) identify();
+    for (const details of [aiDetails,refDetails]) details.addEventListener('toggle', () => {
+      if (details.open && !aiRequest && !suggestions) identify();
     }, { signal });
+    function captureAI(action) {
+      if (busy && aiRequest) fail('上一项请求仍在进行。');
+      identify();
+      const query = ['aiCatalog','aiSameSong','aiComments'].includes(action);
+      (query ? ui.reference : ui.ai).append(ui.aiResults);
+      if(action==='aiSameSong'&&ui.searchTerm.value.trim())ui.aiSong.dataset.query=ui.searchTerm.value.trim().slice(0,150);
+      const needsBefore = ['aiAudio','aiTranslate'].includes(action);
+      const before = needsBefore ? freeze(get()) : null;
+      const request = {action, song:ui.aiSong.textContent, before};
+      if(action==='aiSameSong') request.term=ui.searchTerm.value.trim();
+      if (action === 'aiTranslate') {
+        request.selection = selectTranslation(before, ui.scope.value, ui.ranges.value);
+        ui.aiSong.dataset.origLines = JSON.stringify(request.selection.lines);
+      }
+      ui.aiSong.dataset.promptHint = [ui.aiHint.value.trim(), ui.terms.value.trim() && '术语表（按语境使用）\n' + ui.terms.value.trim()].filter(Boolean).join('\n');
+      return request;
+    }
+    function cleanAIData() {
+      delete ui.aiSong.dataset.origLines;
+      delete ui.aiSong.dataset.promptHint;
+    }
     function resetAI(message = '') {
       clearTimeout(aiTimer);
       aiRequest = suggestions = null;
       ui.aiFields.replaceChildren();
-      ui.aiFields.classList.remove('results');
+      ui.aiFields.classList.remove('results','versions');
       ui.aiApply.hidden = true;
       ui.aiMessage.textContent = message;
       ui.buttons.aiApply.hidden = false;
@@ -1042,30 +1432,34 @@
       identify();
     }
     const aiTasks = {
-      aiConfig: '打开设置…',
       aiRun: '正在联网/多源检索并核对出处…',
       aiCatalog: '正在联查 Apple / MusicBrainz / Wikipedia…',
-      aiListen: '正在拉取当前歌曲音频并转写翻译，请稍候…',
       aiAudio: '选择本地音频后将分段转写和翻译，请稍候…',
-      aiTranslate: '正在按原时间轴逐句直译当前原文，请稍候…',
+      aiTranslate: ui.demo ? '正在匹配示例译文…' : '正在按原时间轴逐句直译当前原文，请稍候…',
       aiComments: '正在读取网易云热评…',
       aiSameSong: '正在搜索网易云同曲其他版本…'
     };
     function requestAI(action) {
       if (aiRequest) return;
       if (!document.documentElement.hasAttribute('data-ncm-wiki-ai')) {
-        ui.aiMessage.textContent = '未连接 AI 模块。油猴用户请确认已允许 GM_xmlhttpRequest，扩展用户请重新加载扩展并刷新页面。';
+        (['aiCatalog','aiSameSong','aiComments'].includes(action) ? ui.reference : ui.ai).append(ui.aiResults);
+        ui.aiMessage.textContent = '工具尚未就绪，请刷新当前页后再试。';
         return;
       }
-      const song = ui.aiSong.textContent;
+      const request = prepared?.action === action ? prepared : captureAI(action);
+      prepared = null;
+      cleanAIData();
       resetAI();
-      const needsBefore = action === 'aiAudio' || action === 'aiListen' || action === 'aiTranslate';
-      aiRequest = { action, song, before: needsBefore ? freeze(get()) : null };
+      aiRequest = request;
       ui.aiMessage.textContent = aiTasks[action];
+      waitForAI(action);
+    }
+    function waitForAI(action) {
+      clearTimeout(aiTimer);
       aiTimer = setTimeout(() => {
-        resetAI('没有收到 AI 模块响应。请重新加载扩展或刷新页面后重试。');
+        resetAI('等待响应超时，请检查接口配置或刷新当前页。');
         refresh();
-      }, action === 'aiConfig' ? 5000 : (action === 'aiAudio' || action === 'aiListen') ? 480000 : 120000);
+      }, action === 'aiAudio' ? 1200000 : 180000);
     }
     function sourceLink(parent, text, raw) {
       let url;
@@ -1074,6 +1468,7 @@
       node(parent, 'a', text || url.hostname, { href: url.href, target: '_blank', rel: 'noopener noreferrer', title: url.href });
     }
     function showCatalog(releases, netease) {
+      if (netease?.durationMs>0) durationMs=netease.durationMs;
       const { name, artist, song } = songInfo();
       const norm = str => String(str || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
       const exact = r => norm(r.title) === norm(name) && (!r.artist || norm(r.artist) === norm(artist));
@@ -1115,14 +1510,17 @@
         };
         return { ms: validMs(r.ms), text: safe(r.text), translation: bilingual ? safe(r.translation) : null };
       });
-      const lrc = rows.flatMap(r => transOnly ? [stamp(r.ms) + r.translation] : [stamp(r.ms) + r.text, ...(bilingual ? [stamp(r.ms) + r.translation] : [])]).join('\n');
+      if (transOnly !== (request.action === 'aiTranslate')) fail('返回的任务类型不匹配，请重新操作。');
+      unchanged(request.before,get());
+      const lrc = transOnly ? mergeTranslation(request.selection,rows) :
+        rows.flatMap(r => [stamp(r.ms) + r.text, ...(bilingual ? [stamp(r.ms) + r.translation] : [])]).join('\n');
       suggestions = { ...request, lrc, rows, bilingual, transOnly };
       ui.aiFields.classList.add('results');
       node(ui.aiFields, 'pre', lrc);
       const [orig, trans] = get();
       const locked = !orig || noTemplate(orig) || (transOnly ? !!trans?.locked : (orig.locked && (!bilingual || trans?.locked)) || (bilingual && trans?.locked));
       ui.aiMessage.textContent = transOnly
-        ? '已按左栏原时间轴生成 ' + rows.length + ' 句中文译文草稿，请核对后导入。' + (locked ? '当前译文栏不可写，可下载草稿。' : '')
+        ? (ui.demo ? '示例匹配 ' : '本次翻译 ') + rows.length + ' 句，将替换已有译文 ' + request.selection.overwrite + ' 句。下方为合并后的草稿。' + (locked ? '当前译文栏不可写，可下载草稿。' : '')
         : (result.warning || '已生成 ' + rows.length + ' 段双语草稿。') + ' 片段起点来自转写服务，请逐句听校。' + (locked ? '当前不可写，可下载草稿。' : '');
       ui.buttons.aiDownload.hidden = false;
       ui.buttons.aiApply.hidden = locked;
@@ -1159,31 +1557,53 @@
           const prev = ui.aiHint.value.trim();
           const add = c.content.slice(0, 120);
           ui.aiHint.value = (prev ? prev + '；' + add : add).slice(0, 300);
-          ui.aiMessage.textContent = '已将该条热评加入风格/背景提示（仅作翻译参考）。';
+          ui.aiHint.dispatchEvent(new Event('input',{bubbles:true}));
+          ui.aiHint.closest('details').open = true;
+          ui.aiMessage.textContent = '已将该条热评加入 AI 助手中的翻译提示，可在发送前编辑。';
         });
         node(line, 'b', (c.relevant ? '[相关] ' : '') + (c.user || '热评') + ' · ' + c.likes + '赞 ');
         node(line, 'span', c.content);
       }
-      ui.aiMessage.textContent = '已读取 ' + comments.length + ' 条热评（含歌词/翻译线索已置顶），可点“引用到提示”或勾选“翻译/听歌参考热评”。';
+      ui.aiMessage.textContent = '已读取 ' + comments.length + ' 条热评，可引用到 AI 提示。';
     }
-    function showSameSongs(songs) {
+    function showSameSongs({songs,reference,cached}) {
       if (!Array.isArray(songs) || !songs.length) fail('未找到其他同名或重制版本');
-      ui.aiFields.classList.add('results');
-      for (const s of songs) {
-        const line = node(ui.aiFields, 'div');
-        const pull = node(line, 'button', '读取该版歌词', { type: 'button' });
-        pull.addEventListener('click', () => {
-          ui.id.value = s.id;
-          aiDetails.open = false;
-          run(() => act('fetch'));
-        });
-        const dur = s.durationMs ? Math.floor(s.durationMs / 60000) + ':' + String(Math.floor((s.durationMs % 60000) / 1000)).padStart(2, '0') : '';
-        node(line, 'b', [s.name, s.artist].filter(Boolean).join(' · ') + ' ');
-        node(line, 'span', ['ID ' + s.id, s.album, dur].filter(Boolean).join(' · '), { className: 'dim' });
-      }
-      ui.aiMessage.textContent = '找到 ' + songs.length + ' 个站内同曲版本（适合重制版/精选集快速对照旧版歌词，导入前会自动预览）。';
+      if (reference?.id===songId && reference.durationMs>0) durationMs=reference.durationMs;
+      const current=songInfo();
+      displayVersions({ui,songs,cached,reference:{id:songId,name:current.name||reference?.name||'',
+        artist:current.artist||reference?.artist||'',album:reference?.album||'',durationMs},
+        add(candidate) {
+          try { get(); return queue.addCandidate(candidate); }
+          catch (err) { say(err.message,'error');return false; }
+        },
+        read(s) {
+          ui.id.value=s.id;
+          refDetails.open=false;
+          run(()=>act('fetch'));
+        }
+      });
     }
     for (const action of Object.keys(aiTasks)) {
+      ui.buttons[action].addEventListener('ncm-ai-prepare', e => {
+        prepared = null;
+        cleanAIData();
+        try {
+          if (busy || aiRequest || signal.aborted) fail('正在处理上一步，请稍候。');
+          const next = prepared = captureAI(action);
+          setTimeout(() => {
+            if (prepared === next) { prepared = null; cleanAIData(); }
+          }, 0);
+        } catch (err) {
+          e.preventDefault();
+          cleanAIData();
+          ui.aiMessage.textContent = err.message;
+        }
+      }, { signal });
+      ui.buttons[action].addEventListener('ncm-ai-progress', e => {
+        if (action !== aiRequest?.action || typeof e.detail !== 'string') return;
+        ui.aiMessage.textContent = e.detail;
+        waitForAI(action);
+      }, { signal });
       ui.buttons[action].addEventListener('ncm-ai-result', e => {
         if (action !== aiRequest?.action) return;
         const request = aiRequest;
@@ -1195,8 +1615,11 @@
           if (request.song !== songInfo().song) fail('曲目资料有变化，请重新查询');
           if (action === 'aiCatalog') return showCatalog(result.releases, result.netease);
           if (action === 'aiComments') return showComments(result.comments);
-          if (action === 'aiSameSong') return showSameSongs(result.songs);
-          if (action === 'aiAudio' || action === 'aiListen' || action === 'aiTranslate') return showAudio(request, result);
+          if (action === 'aiSameSong') {
+            if (request.term!==ui.searchTerm.value.trim()) fail('检索词已更改，请按新条件重新查询。');
+            return showSameSongs(result);
+          }
+          if (action === 'aiAudio' || action === 'aiTranslate') return showAudio(request, result);
           showSuggestions(request, result);
         } catch (err) { resetAI(err.message); }
         finally { refresh(); }
@@ -1268,14 +1691,9 @@
       }
       const hasAi = document.documentElement.hasAttribute('data-ncm-wiki-ai');
       const aiModel = document.documentElement.getAttribute('data-ncm-wiki-ai-model') || '';
-      const badgeText = !hasAi ? '未连接' : aiModel ? aiModel.slice(0, 18) : '免密可用';
+      const badgeText = ui.demo ? '离线示例' : !hasAi ? '加载中' : aiModel ? aiModel.slice(0, 18) : '待配置';
       if (ui.aiBadge.textContent !== badgeText) ui.aiBadge.textContent = badgeText;
       ui.aiBadge.classList.toggle('ok', hasAi && !!aiModel);
-      const hint = fields[0]?.locked && fields[1]?.locked ? '两栏只读，可校对或导出已有歌词。' :
-        noTemplate(fields[0]) ? '等待原文时间轴。' : fields[0]?.locked ? '保留原文时间，导入对应译文。' :
-        fields[1]?.locked ? '译文只读，可编辑左侧原文。' : dual ? '左栏写原文，右栏写译文。每行对应一句，时间标签保持一致。' :
-        '拖入 LRC、SRT 等文件，双语自动分栏。也可直接在下方逐行填写。';
-      if (ui.hint.textContent !== hint) ui.hint.textContent = hint;
       fields.forEach((f, i) => {
         const { col, stats, mode } = ui.heads[i];
         const active = !f.locked && document.activeElement === f.el;
@@ -1284,7 +1702,7 @@
         decorate(container, 'aria-label', i ? '歌词译文，每行对应一句原文' : '原文歌词，每行一句');
         col.classList.toggle('active', active);
         col.classList.toggle('locked', f.locked);
-        const state = f.locked ? '只读' : active ? '正在编辑' : '';
+        const state = f.locked ? '只读' : '';
         if (mode.textContent !== state) {
           mode.textContent = state;
           if (f.locked) icon(mode, 'lock');
@@ -1317,21 +1735,33 @@
         o.locked ? '原文已锁定 · 仅导译文' : t?.locked ? '译文已锁定' : t ? '双栏可编辑' : '原文可编辑 · 可添加双语';
       const state = !blocked && fields.some(f => !f.locked && !f.q) ? '等待 Quill · 请检查页面环境' : lockText;
       if (ui.state.textContent !== state) ui.state.textContent = state;
-      if (ui.state.dataset.alert !== String(blocked)) ui.state.dataset.alert = String(blocked);
+      ui.state.hidden = !ui.pureAlert.hidden || !(blocked || o.locked || t?.locked || state !== lockText);
       if (checkText && !busy && undo && undo.after.some((f, i) => f.text !== fields[i]?.read())) {
         const reverted = undo.job && undo.after.every((f, i) => {
           const current = fields[i]?.read();
           return current === f.text || current === undo.restore[i];
         });
-        if (reverted) retry = undo.job;
+        if (reverted) {
+          retry = undo.job;
+          if (undo.indexes.every(i=>fields[i]?.read()===undo.restore[i])) queue.onUndo();
+        }
         undo = null;
-        say('回读后文字已变化，可能是手动修改或页面回滚。请勿提交，请重新校对，撤销已停用', 'error');
+        say(reverted ? '回读后文字已变化，检测到可能的页面回滚。请重新校对或重试。' : '文字已变化，已停用上一步歌词撤销。可重新校对。', reverted ? 'error' : 'warn');
       }
       ui.buttons.retry.hidden = !retry;
+      ui.buttons.undo.hidden = !undo && !formUndo;
+      ui.buttons.aiStop.hidden = aiRequest?.action !== 'aiTranslate';
+      const undoLabel = formUndo ? '撤销资料' : '撤销歌词';
+      if (ui.buttons.undo.lastChild?.textContent !== undoLabel) ui.buttons.undo.lastChild.textContent = undoLabel;
+      ui.buttons.undo.title = undoLabel;
+      drafts.changed();
+      if (checkText) health.update();
       for (const [name, b] of Object.entries(ui.buttons)) {
         const readOnly = ['copy', 'lrc', 'srt', 'check', 'notice', 'agree', 'wiki', 'unpure', 'copyReport', 'reportPage'].includes(name) || name.startsWith('ai');
-        const disabled = busy || (!!aiRequest && name.startsWith('ai')) || (blocked && !readOnly && name !== 'cancel') ||
-          (name === 'orig' && !!o?.locked) || (name === 'trans' && !!t?.locked) || (name === 'undo' && !undo);
+        const disabled = busy || (!!aiRequest && name.startsWith('ai') && name !== 'aiStop') ||
+          (blocked && !readOnly && name !== 'cancel' && !(name === 'undo' && formUndo)) ||
+          (name === 'orig' && !!o?.locked) || (name === 'trans' && !!t?.locked) || (name === 'undo' && !undo && !formUndo) ||
+          (dirty && ['align','normalize','asOrig','asTrans','asBoth','asBi','asMono','swapFiles','confirm'].includes(name));
         if (b.disabled !== disabled) b.disabled = disabled;
       }
     }
@@ -1381,7 +1811,12 @@
       const verify = fillWiki(data, get);
       await pause(120);
       get();
-      const report = verify();
+      const { report, edits, manual } = verify();
+      if (edits.length) {
+        formUndo = edits;
+        report.push('可撤销本次填写的文本资料');
+      }
+      if (manual) report.push('原/翻唱选项需手动改回');
       ui.report.textContent = report.join(' · ');
       ui.tags.replaceChildren();
       for (const [key, label] of Object.entries(tagFields)) {
@@ -1398,20 +1833,50 @@
       say([ui.status.textContent, '百科元信息 · ' + message].filter(Boolean).join('\n'), warning ? 'warn' : ui.status.dataset.level);
     }
 
+    async function undoMetadata() {
+      const changes = formUndo;
+      const cleared = [], kept = [];
+      for (const item of changes) {
+        get();
+        const {el, value, name, key} = item;
+        const current = controls(key,textFields[key],textSelector);
+        if (current.length !== 1 || current[0] !== el || el.value !== value || unavailable(el)) {
+          kept.push(name);
+          continue;
+        }
+        setFormText(el, '');
+        cleared.push(item);
+      }
+      await pause(120);
+      get();
+      formUndo = null;
+      ui.report.textContent = '';
+      const ok = cleared.filter(({el}) => el.isConnected && el.value === '').length;
+      say('已撤销 ' + ok + ' 项文本资料，歌词未变。' + (kept.length ? '已保留手改或不可写项：' + kept.join('、') : '') +
+        (ok < cleared.length ? '有字段回读不符，请手动核对。' : ''), kept.length || ok !== cleared.length ? 'warn' : '');
+    }
+
     async function apply(before, result, job) {
       unchanged(before, get());
       if (job?.wiki && result.text.every((s, i) => s === null || before[i].text === s)) {
         say('歌词与当前内容相同，未修改');
         return;
       }
-      const snapshot = await commit(get, before, result.text);
+      let snapshot;
+      writing = true;
+      try { snapshot = await commit(get, before, result.text, job?.checkQueue); }
+      finally { writing = false; }
+      formUndo = null;
       undo = { ...snapshot, job };
+      drafts.changed(true);
+      queue.onWritten(!!job?.checkQueue);
       const names = snapshot.indexes.map(i => labels[i]).join('、');
       say(`已写入${names}并回读 · ${result.summary}${result.notes.length ? '\n' + result.notes.join('\n') : ''}`,
         result.notes.length ? 'warn' : '');
     }
 
     async function prepare(before, input, job) {
+      job?.checkQueue?.();
       unchanged(before, get());
       if (!before.length) fail('编辑器尚未就绪');
       if (noTemplate(before[0])) fail(waiting);
@@ -1421,7 +1886,13 @@
         refresh();
         writable(before[1], 1);
       }
-      const result = plan(input, before.map(f => f.text));
+      let result;
+      try { result = plan(input, before.map(f => f.text)); }
+      catch (err) {
+        if (!input.draft) throw err;
+        result = { text:[input.original,input.translated], summary:'恢复未完成的草稿',
+          notes:[...input.notes,'保留草稿原样。时间轴仍需修正。' + err.message] };
+      }
       const editing = result.text.some((s, i) => s !== null && before[i]?.text.trim() && before[i].text !== s);
       if (editing && !input.adjust) result.notes.unshift('将覆盖已有内容，请确认目标栏和文字');
       const info = job?.info || '';
@@ -1429,16 +1900,107 @@
       const alreadyReviewed = confirmed && before.length === confirmed.before.length && confirmed.text.every((s, i) =>
         result.text[i] === s && sameField(confirmed.before[i], before[i]) &&
         (confirmed.before[i]?.text === before[i]?.text || s === before[i]?.text));
-      if (result.notes.length && !alreadyReviewed) {
-        pending = { before, result, job };
-        ui.buttons.align.hidden = !result.realigned;
-        say([info, result.summary, ...result.notes].filter(Boolean).join('\n'), 'warn');
-        ui.sample.textContent = result.text.map((s, i) => s === null ? labels[i] + '保持不变' : labels[i] + ' · ' + count(s) + ' 行\n' + s).join('\n\n');
-        ui.preview.hidden = false;
+      if (job?.checkQueue || (result.notes.length || job?.files && !ui.quick.checked) && !alreadyReviewed) {
+        showComparison({ before, result, job });
+        say([info, result.summary, ...result.notes].filter(Boolean).join('\n'), result.notes.length ? 'warn' : '');
       } else {
         await apply(before, result, job);
         if (info) say(ui.status.textContent + ' · ' + info);
       }
+    }
+
+    function showComparison(view) {
+      const { before, result, job, checking } = view;
+      const files = job?.files;
+      ui.expand(false);
+      clearPreview();
+      pending = view;
+      const b = ui.buttons;
+      b.align.hidden = !result.realigned;
+      b.normalize.hidden = !result.normalized;
+      b.confirm.hidden = !!checking;
+      b.cancel.textContent = checking ? '关闭对照' : '取消';
+      const targetLabel = result.text.map((s,i)=>s === null ? '' : labels[i]).filter(Boolean).join('和');
+      b.confirm.textContent = '确认写入' + targetLabel;
+      const single = files?.length === 1;
+      const fixed = job?.wiki?.importMode === 'trans_only';
+      b.asOrig.hidden = !single || fixed || before[0].locked || result.text[0] !== null && result.text[1] === null;
+      b.asTrans.hidden = !single || fixed || !!before[1]?.locked || result.text[0] === null;
+      b.asBoth.hidden = !single || fixed || job.mode === 'auto' || before[0].locked || !!before[1]?.locked;
+      b.swapFiles.hidden = files?.length !== 2;
+      const sub = single && /\.(srt|vtt|ass|ssa|txt)$/i.test(files[0].name);
+      b.asBi.hidden = !sub || job.lines === 'bi';
+      b.asMono.hidden = !sub || job.lines === 'mono';
+      ui.switches.hidden = [...ui.switches.children].every(el=>el.hidden);
+      const texts = result.text.map((s,i) => s ?? before[i]?.text ?? '');
+      const enabled = texts.map((_,i) => !before[i]?.locked && (checking || result.text[i] !== null));
+      ui.sample.textContent = texts.map((s,i)=> labels[i] + (enabled[i] ? '' : '（保留）') + ' · ' + count(s) + ' 行\n' + s).join('\n\n');
+      ui.preview.hidden = false;
+      function jump(ms, timed, pair) {
+        try {
+          const now = get();
+          unchanged(before, now);
+          let located = false;
+          for (const [i,field] of now.entries()) {
+            if (!pair[i]) continue;
+            const line = timed ? timeline(before[i].text,new Set(),true).find(r=>r.ms===ms)?.line : pair[i].line;
+            const el = field.el.children[line-1];
+            if (!el) continue;
+            el.scrollIntoView?.({block:'nearest'});
+            el.animate?.([{backgroundColor:'#ffd5a2'},{backgroundColor:'transparent'}],{duration:1700});
+            located = true;
+          }
+          if (!located) say('该行尚未写入编辑区，可直接在对照表中核对。');
+        } catch (err) { say(err.message,'warn'); }
+      }
+      try {
+        createComparison({
+          host: ui.grid, texts, enabled, title: checking ? '逐行校对' : '写入预览',
+          both: checking ? before.length > 1 : texts.every(Boolean), ambiguous: job?.ambiguous, jump,
+          findings:lyricInsights(texts[0],texts[1],{durationMs}),
+          onDirty(value) {
+            dirty = value;
+            health.update();
+            ui.source.hidden = value;
+            b.cancel.textContent = value ? '放弃表内修改' : checking ? '关闭对照' : '取消';
+            for (const key of ['confirm','align','normalize','asOrig','asTrans','asBoth','asBi','asMono','swapFiles']) b[key].disabled = value || busy;
+          },
+          onRecheck(edits) {
+            run(async () => {
+              unchanged(before, get());
+              const values = edits.map((s,i)=>s ?? result.text[i]);
+              if (values.some(s=>s && (s.length > limit * 2 || count(s)>MAX_LINES))) fail('修改后的内容过大，请分段处理。');
+              const input = {original:values[0],translated:values[1],notes:['已应用表内修改，请确认最终文字。'],adjust:true};
+              await prepare(before,input,job ? {input,wiki:job.wiki,info:job.info,checkQueue:job.checkQueue} : null);
+            });
+          }
+        });
+      } catch (err) {
+        ui.grid.replaceChildren();
+        ui.source.hidden = false;
+        ui.source.open = true;
+        node(ui.grid,'div','无法逐时对照，请核对完整文本。' + err.message,{className:'pairHint'});
+      }
+    }
+
+    async function changeImport(name) {
+      const { before, job } = pending;
+      unchanged(before,get());
+      const {files, wiki, info} = job;
+      let {mode, lines, order} = job;
+      if (name === 'asOrig' || name === 'asTrans') mode = name === 'asOrig' ? 'orig' : 'trans';
+      if (name === 'asBoth') mode = 'auto';
+      if (name === 'asBi' || name === 'asMono') {
+        lines = name === 'asBi' ? 'bi' : 'mono';
+        if (name === 'asBi' && wiki?.importMode !== 'trans_only' && !before[1]?.locked) mode = 'auto';
+      }
+      const parsed = files.map(f=>({ ...parse(f.name,f.raw,lines), name:f.name }));
+      if (name === 'swapFiles') {
+        order = order === 'auto' ? (job.first === files[0].name ? 'reverse' : 'normal') : order === 'reverse' ? 'normal' : 'reverse';
+      }
+      const input = arrange(parsed,mode,before[0].locked,order);
+      input.notes.unshift('已调整导入方式，请重新核对目标栏。');
+      await prepare(before,input,{ input,files,mode,lines,order,info,wiki,first:input.first,checkQueue:job.checkQueue,ambiguous:parsed.flatMap(f=>f.ambiguous||[]) });
     }
 
     // 只缓存本次已解析的文件内容，重试时仍校验当前路由、锁、目标与覆盖风险。
@@ -1450,7 +2012,7 @@
           await apply(before, reviewed, job);
         } else await prepare(before, job.input, job);
       } catch (e) {
-        if (!signal.aborted && job.input.translated !== null && !/文字与当前内容相同/.test(e.message)) {
+        if (!signal.aborted && !job.checkQueue && job.input.translated !== null && !/文字与当前内容相同/.test(e.message)) {
           retry = job;
           say(e.message + '。请勿提交，检查两栏后可一键重试', 'error');
           return;
@@ -1460,9 +2022,10 @@
       if (!pending && job.wiki) await metadata(job.wiki);
     }
 
-    function load(files, mode, before) {
+    function load(files, mode, before, checkQueue) {
       if (!files.length) return;
-      run(async () => {
+      if (dirty) return say('对照表中还有修改，请先重新预览或取消。','warn');
+      return run(async () => {
         clearPreview();
         const extras = files.filter(f => wikiName.test(f.name));
         const lyrics = files.filter(f => !wikiName.test(f.name));
@@ -1486,17 +2049,21 @@
           fail('无可写入的编辑器，未导入歌词' + (wiki ? '或元信息。可单独拖入 .wiki.json 仅填空项' : ''));
         }
         if (noTemplate(before[0])) fail(waiting);
-        const encoding = ui.encoding.value, lines = ui.lines.value, order = ui.order.value;
+        const encoding = checkQueue?'utf-8':ui.encoding.value, lines = ui.lines.value, order = checkQueue?'auto':ui.order.value;
         say('正在解析文件…');
         const parsed = await Promise.all(lyrics.map(async f => {
           const decoded = decode(await f.arrayBuffer(), encoding);
           const result = parse(f.name, decoded.text, lines);
           if (decoded.encoding !== 'utf-8') result.notes.push('检测到 ' + decoded.encoding.toUpperCase() + '，请检查是否乱码');
-          return { ...result, name: f.name, encoding: decoded.encoding };
+          return { ...result, name: f.name, raw:decoded.text, encoding: decoded.encoding };
         }));
         const input = arrange(parsed, mode, before[0].locked, order);
+        const namedIds = parsed.map(f=>f.name.match(/^(?:netease_|song[_-]?)?([1-9]\d{4,18})[._ -]/i)?.[1]).filter(Boolean);
+        if (namedIds.some(id=>id!==String(songId))) input.notes.unshift('文件名含其他歌曲 ID。请确认当前曲目 '+songId+' 与来源的版本、歌词和时间轴。');
         const info = parsed.map(p => p.name + ' · ' + p.encoding.toUpperCase()).join(' / ');
-        await importJob({ input, info, wiki }, before);
+        const filesInfo = parsed.map(({name,raw})=>({name,raw}));
+        await importJob({ input, info, wiki, files:filesInfo, mode, lines, order, first:input.first,checkQueue,
+          ambiguous:parsed.flatMap(f=>f.ambiguous||[]) }, before);
       });
     }
 
@@ -1504,18 +2071,51 @@
       const [orig = '', trans = ''] = fields.map(f => f.read());
       if (!orig && !trans) fail('暂无可校对的内容');
       const warnings = [...review(orig, '原文'), ...review(trans, '译文')];
+      const textWarnings = warnings.length;
       let summary = `原文 ${count(orig)} 行 · 译文 ${count(trans)} 行`;
       if (timedText(orig) || timedText(trans)) {
         const result = diff(orig, trans);
         summary = result.summary;
         if (fields.length > 1) warnings.push(...result.issues);
+        else warnings.push(...result.details.filter(d=>d.kind==='order' && d.side===0).slice(0,5).map(d=>d.message));
       } else if (count(orig) !== count(trans) && fields.length > 1) warnings.push('纯文本行数不同');
       else warnings.push('纯文本没有时间轴，无法比较时间');
       say(summary + '\n' + (warnings.join('\n') || (fields.length > 1 ? '原译时间一致' : '仅原文，时间标签可解析')), warnings.length ? 'warn' : '');
+      const before = freeze(fields);
+      const assessment = {text:[null,null]};
+      if (fields.length > 1 && !fields[1].locked && timedText(orig) && timedText(trans)) {
+        const d = diff(orig,trans);
+        if (d.orig.length && d.orig.length === d.trans.length && d.details.some(x=>['missing','extra'].includes(x.kind)) &&
+          !d.details.some(x=>x.kind==='order')) {
+          assessment.realigned = align(d.trans.map(r=>r.text),orig);
+        }
+        // 只按相同毫秒值统一标签。绝不把一行已有译文移到另一个时刻。
+        if (d.details.some(x=>['format','missingEmpty','extraEmpty','order'].includes(x.kind)) &&
+          !d.origAll.some(r=>r.reversed) && !d.details.some(x=>x.kind==='extra') &&
+          d.transAll.length === trans.split('\n').filter(s=>s.trim()).length) {
+          const lines = trans.split('\n');
+          const byTime = new Map(d.transAll.map(r=>[r.ms,r]));
+          if (d.transAll.every(r=>lines[r.line-1] === r.raw + r.text)) {
+            assessment.normalized = d.origAll.flatMap(r=>{
+              const tr = byTime.get(r.ms);
+              return tr || !r.text ? [r.raw + (tr?.text || '')] : [];
+            }).join('\n');
+          }
+        }
+      }
+      showComparison({before, result:assessment, checking:true});
+      // 逐行表中已有的校对信息按需展开。表外的内容风险及写入提示始终直接显示。
+      if (!textWarnings && (timedText(orig) || timedText(trans)) && ui.grid.querySelector('[data-issues]')) {
+        ui.sourceLabel.textContent = '校对详情与全文';
+        ui.checkReport.append(ui.status);
+      }
     }
 
     async function act(name) {
       const fields = get();
+      if (dirty && name !== 'cancel' && name !== 'aiStop' && !Object.hasOwn(aiTasks,name)) fail('对照表中还有修改，请先重新预览或取消。');
+      if (name === 'aiStop') return;
+      if (pending?.job?.files && ['asOrig','asTrans','asBoth','swapFiles','asBi','asMono'].includes(name)) return changeImport(name);
       if (Object.hasOwn(aiTasks, name)) return requestAI(name);
       if (name === 'aiCancel') return resetAI('已放弃建议，未修改表单。');
       if (name === 'aiDownload' && suggestions?.lrc) return download(suggestions.lrc + '\n', 'netease_' + songId + '_草稿.lrc');
@@ -1526,13 +2126,14 @@
           unchanged(before, fields);
           const input = {
             original: (suggestions.transOnly || fields[0].locked) ? null : lrcText(rows),
-            translated: bilingual ? lrcText(rows.map(r => ({ ms: r.ms, text: r.translation }))) : null,
-            notes: [suggestions.transOnly ? 'AI 译文草稿（沿用左栏原时间轴），请核对后再确认。' : '音频转写草稿，请核对时间和文字后再确认。']
+            translated: suggestions.transOnly ? suggestions.lrc : bilingual ? lrcText(rows.map(r => ({ ms: r.ms, text: r.translation }))) : null,
+            adjust: !!suggestions.transOnly,
+            notes: [ui.demo ? '内置示例译文，仅供离线练习。' : suggestions.transOnly ? 'AI 译文草稿（沿用左栏原时间轴），请核对后再确认。' : '音频转写草稿，请核对时间和文字后再确认。']
           };
           if (!input.original && !input.translated) fail('当前没有可写入的内容');
           clearPreview();
           aiDetails.open = false;
-          return importJob({ input, info: suggestions.transOnly ? 'AI 译当前原词' : '听歌对轴' }, before);
+          return importJob({ input, info: ui.demo ? '示例试填' : suggestions.transOnly ? 'AI 译当前原词' : '听歌对轴' }, before);
         }
         const picked = suggestions.choices.filter(v => v.selected.checked);
         if (!picked.length) { ui.aiMessage.textContent = '请至少勾选一项。'; return; }
@@ -1586,6 +2187,11 @@
         if (!both[1].locked) both[1].el.focus({ preventScroll: true });
         return say('');
       }
+      if (name === 'normalize' && pending?.result.normalized) {
+        const {before,result} = pending;
+        return prepare(before,{original:null,translated:result.normalized,adjust:true,
+          notes:['已按相同时间统一译文标签与空轴。未补写缺译，请核对后确认。']});
+      }
       if (name === 'align' && pending?.result.realigned) {
         const { before, result, job } = pending;
         clearPreview();
@@ -1595,12 +2201,25 @@
       }
       if (name === 'confirm') {
         const preview = pending;
-        clearPreview();
-        if (!preview) fail('预览已过期，请重新导入');
+        if (!preview || preview.checking) fail('预览已过期，请重新导入');
         const { before, result, job } = preview;
+        job?.checkQueue?.();
+        unchanged(before, fields);
+        clearPreview();
         return job ? importJob(job, before, result) : apply(before, result);
       }
+      if (name === 'cancel' && dirty && !window.confirm('放弃对照表里尚未写入的文字修改？原编辑区不会改变。')) return;
+      if (pending && !pending.checking && name === 'check') {
+        unchanged(pending.before,fields);
+        return say('下方正在校对待写入的预览。若要校对当前编辑区，请先确认写入或取消预览。','warn');
+      }
+      if (pending && !pending.checking && ['lrc','srt','copy','shift','scale','undo','add','fetch'].includes(name)) {
+        return say('还有待确认的预览。请先确认写入或取消预览，再操作当前编辑区。','warn');
+      }
+      const closing = pending?.checking;
       clearPreview();
+      if (name === 'undo' && formUndo) return undoMetadata();
+      if (name === 'cancel' && closing) return say('');
       if (name === 'retry' && retry) return importJob(retry, freeze(fields));
       if (name === 'cancel') return say('已取消，未写入文字');
       if (name === 'notice' || name === 'agree') {
@@ -1625,8 +2244,12 @@
         if (!undo) fail('没有可撤销的改动');
         const last = undo;
         unchanged(last.after, fields);
-        await commit(get, last.after, last.restore);
+        writing = true;
+        try { await commit(get, last.after, last.restore); }
+        finally { writing = false; }
         undo = null;
+        drafts.changed(true);
+        queue.onUndo();
         return say('已恢复上一步文字。新增的译文栏仍保留');
       }
       if (name === 'copy') {
@@ -1671,8 +2294,13 @@
       });
       const action = clicked?.dataset.action;
       if (!action || busy) return;
+      if (action === 'aiConfig') {
+        if (!clicked.disabled) ui.toggleConfig();
+        return;
+      }
       if (['auto', 'orig', 'trans', 'wiki'].includes(action)) {
         try {
+          if (dirty) fail('对照表中还有修改，请先重新预览或取消。');
           picker = { mode: action, before: freeze(get()) };
           ui.file.accept = action === 'wiki' ? '.wiki.json' : ui.accept;
           ui.file.multiple = action !== 'wiki';
@@ -1716,6 +2344,9 @@
     return {
       target, bar: ui.bar, refresh,
       destroy() {
+        drafts.destroy();
+        queue.destroy();
+        audio.destroy();
         controller.abort();
         clearTimeout(aiTimer);
         suggestions = aiRequest = null;
@@ -1726,7 +2357,7 @@
         delete target.dataset.ncmEditors;
         ui.pageStyle.remove();
         clearPreview();
-        undo = picker = retry = null;
+        formUndo = undo = picker = retry = null;
         ui.bar.remove();
       }
     };
@@ -1814,7 +2445,7 @@
     const root = document.documentElement;
     if (root.hasAttribute('data-ncm-subtitle-importer')) return;
     if (window !== window.top && window.frameElement?.id !== 'g_iframe') return;
-    root.setAttribute('data-ncm-subtitle-importer', '1.0.0');
+    root.setAttribute('data-ncm-subtitle-importer', '3.2.0');
     window.addEventListener('hashchange', schedule);
     window.addEventListener('popstate', schedule);
     window.addEventListener('pagehide', stop);

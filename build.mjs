@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
-const VERSION = '1.0.0';
+const VERSION = '3.2.0';
 const NAME = '网易云 Wiki 字幕/歌词与 AI 助手';
-const DESC = '在网易云音乐百科区分原文与译文，导入字幕/歌词与百科资料，校对时间轴，支持纯音乐与语种误标处理、站内同曲对照、热评参考、报错模板与内置 AI 助手。';
+const DESC = '在网易云音乐百科批量管理歌词稿件，查找同曲、比对本地录音、校对原译并跟踪投稿。支持字幕导入、本地草稿与可选的 AI 翻译、转写。';
 const NAMESPACE = 'https://github.com/YanSGod/netease-wiki-subtitle-importer';
 const HOMEPAGE = 'https://github.com/YanSGod/netease-wiki-subtitle-importer';
 const SUPPORT = 'https://github.com/YanSGod/netease-wiki-subtitle-importer/issues';
@@ -16,7 +16,12 @@ const MATCH = 'https://music.163.com/*';
 const path = name => new URL(name, import.meta.url);
 const read = file => fs.readFileSync(path(file), 'utf8').replace(/\r\n/g, '\n');
 
-const pageCode = read('page-runtime.js').trim();
+const modules = ['comparison.js', 'drafts.js', 'translation.js', 'insights.js', 'queue.js', 'audio-align.js', 'workbench.js'];
+const pageCode = read('page-runtime.js').trim().replace('  // @editor-modules',
+  () => modules.map(file => read(file).trimEnd()).join('\n\n'));
+for (const name of ['createComparison', 'createDrafts', 'selectTranslation','createQueue','createAudioAlign','rankVersions','lyricInsights','createHealth']) {
+  assert.ok(pageCode.includes('function ' + name + '('), name + ' 未打包');
+}
 const aiCode = read('ai-runtime.js').trim();
 const optionsHtml = read('ai-options.html');
 
@@ -78,18 +83,18 @@ const manifest = {
   permissions: ['storage'],
   host_permissions: [
     'https://music.163.com/*',
-    'https://*.music.126.net/*',
     'https://itunes.apple.com/*',
     'https://musicbrainz.org/*',
     'https://en.wikipedia.org/*'
   ],
-  optional_host_permissions: ['https://*/*'],
+  optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'],
   background: { service_worker: 'ai.js' },
   action: {
     default_popup: 'ai-options.html',
     default_title: '网易云 Wiki 歌词与 AI 助手设置'
   },
   options_page: 'ai-options.html',
+  web_accessible_resources: [{ resources: ['ai-options.html'], matches: [MATCH] }],
   content_scripts: [{
     matches: [MATCH],
     all_frames: true,

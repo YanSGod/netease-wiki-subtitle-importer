@@ -11,38 +11,71 @@
     '按数字 id 一对一返回 JSON 对象，如 {"0":"译文"}，不要返回时间、注释或其他文字。'
   ].join('\n');
 
-  function config(base, model, key, asr = '') {
+  function parseEndpoint(base) {
     let url;
     try { url = new URL(base.trim()); } catch { fail('请填写完整的 API 地址'); }
     const local = ['127.0.0.1','localhost','[::1]'].includes(url.hostname);
     if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) fail('请使用 HTTPS 或本机接口');
     if (url.username || url.password || url.search || url.hash) fail('接口地址不能带账号、参数或密钥');
     const path = url.pathname.replace(/\/+$/, '').replace(/\/(?:chat\/completions|audio\/transcriptions|responses)$/, '') || '/v1';
-    if (!model?.trim() || model.length > 150) fail('请填写联网模型名称');
-    if (!local && !key?.trim()) fail('请填写 API Key');
-    if (key && /[\r\n]/.test(key)) fail('密钥含换行，请核对');
-    return { endpoint: url.origin + path, origin: url.origin, model: model.trim(), key: key?.trim() || '', asr: asr.trim() };
+    return { endpoint: url.origin + path, origin: url.origin, local };
   }
 
-  async function requestRaw(url, { body, key = '', task, timeout = 85000, headers: extra = {}, redirect = 'error' } = {}) {
+  function config(base, model, key, asr = '') {
+    const { endpoint, origin, local } = parseEndpoint(base);
+    if (!model?.trim() || model.length > 150) fail('请填写模型名称');
+    if (!local && !key?.trim()) fail('请填写 API Key');
+    if (key && /[\r\n]/.test(key)) fail('密钥含换行，请核对');
+    return { endpoint, origin, model: model.trim(), key: key?.trim() || '', asr: asr.trim() };
+  }
+
+  const batchSize = 80;
+  function hostAccess(cfg) {
+    const url = new URL(cfg.origin);
+    return { origins: [url.protocol + '//' + url.hostname + '/*'] };
+  }
+  const audioFormats = ['mp3','mp4','mpeg','mpga','m4a','wav','webm','flac','ogg'];
+  function audioTypes(cfg) {
+    return cfg.asr || isGeminiNative(cfg) ? audioFormats : ['mp3','wav'];
+  }
+  function ensureActive(signal) {
+    if (signal?.aborted) fail('翻译已停止');
+  }
+
+  async function requestRaw(url, { body, key = '', task, timeout = 85000, headers: extra = {}, redirect = 'error', signal } = {}) {
     const headers = { ...extra };
     if (key) headers.Authorization = 'Bearer ' + key;
     if (typeof body === 'string') headers['Content-Type'] = 'application/json';
     const method = body ? 'POST' : 'GET';
-    let response;
+    let response, cancel;
+    ensureActive(signal);
     try {
       if (managed) {
-        response = await new Promise((resolve, reject) => GM_xmlhttpRequest({
-          method, url, headers, data: body, anonymous: true, redirect, timeout,
-          onerror: reject, ontimeout: reject, onabort: reject,
-          onload: r => resolve({ status: r.status, text: r.responseText })
-        }));
+        response = await new Promise((resolve, reject) => {
+          const handle = GM_xmlhttpRequest({
+            method, url, headers, data: body, anonymous: true, redirect, timeout,
+            onerror: reject, ontimeout: reject, onabort: reject,
+            onload: r => resolve({ status: r.status, text: r.responseText })
+          });
+          cancel = () => {
+            reject(new Error('翻译已停止'));
+            try { handle?.abort?.(); } catch {}
+          };
+          signal?.addEventListener('abort', cancel, { once: true });
+        });
       } else {
+        const deadline = AbortSignal.timeout(timeout);
         const res = await fetch(url, { method, headers, body, credentials: 'omit', redirect,
-          cache: 'no-store', signal: AbortSignal.timeout(timeout) });
+          cache: 'no-store', signal: signal ? AbortSignal.any([deadline, signal]) : deadline });
         response = { status: res.status, text: await res.text() };
       }
-    } catch { fail(task + '失败或超时，请核对接口地址和网络'); }
+    } catch {
+      ensureActive(signal);
+      fail(task + '失败或超时，请核对接口地址和网络');
+    } finally {
+      if (cancel) signal?.removeEventListener('abort', cancel);
+    }
+    ensureActive(signal);
     return response;
   }
 
@@ -206,26 +239,54 @@
     return { comments: list.slice(0, 12) };
   }
 
+  // 同一进程只缓存公开曲目资料。合并同名检索，按调用者的 ID 分别取参考项。
+  const searches = new Map(), searchJobs = new Map();
+  let pauseUntil=0;
   async function queryNeteaseSameSong(term, currentSongId = '') {
-    const clean = String(term || '').trim().slice(0, 150);
+    const clean = String(term || '').trim().replace(/\s+/g,' ').slice(0,150);
     if (!clean) fail('缺少可检索的歌名或艺人');
-    const query = new URLSearchParams({ s: clean, type: '1', limit: '10', offset: '0' });
-    const data = await request('https://music.163.com/api/search/get/web?' + query, {
-      task: '检索网易云同曲版本', timeout: 10000
-    });
+    const cacheKey = clean.normalize('NFKC').toLowerCase();
     const cur = String(currentSongId || '');
-    const songs = (data.result?.songs || [])
-      .filter(s => s?.id && String(s.id) !== cur)
-      .slice(0, 10)
-      .map(s => ({
-        id: String(s.id),
-        name: String(s.name || '').slice(0, 150),
-        artist: (s.artists || []).map(a => a.name).filter(Boolean).join('、').slice(0, 100),
-        album: String(s.album?.name || '').slice(0, 120),
-        durationMs: Number.isFinite(s.duration) ? s.duration : 0
-      }));
-    if (!songs.length) fail('未在网易云搜到其他同名或关联版本');
-    return { songs };
+    const saved = searches.get(cacheKey);
+    const cached = !!saved && Date.now()-saved.time < 10*60*1000;
+    let rows;
+    if (cached) rows=saved.rows;
+    else {
+      if (pauseUntil>Date.now()) fail('网易云检索已暂停，请约 '+ Math.ceil((pauseUntil-Date.now())/60000)+' 分钟后再试。可以继续校对本地稿件。');
+      if (!searchJobs.has(cacheKey)) {
+        if (searchJobs.size) fail('同曲查询正在进行，请稍候。');
+        const query = new URLSearchParams({s:clean,type:'1',limit:'30',offset:'0'});
+        const job = (async()=>{
+          let data;
+          try {
+            data=await request('https://music.163.com/api/search/get/web?'+query,{task:'检索网易云同曲版本',timeout:10000});
+          } catch(e) {
+            if (![405,429,503].includes(e.httpStatus)) throw e;
+            data={code:e.httpStatus};
+          }
+          if ([405,429,503].includes(Number(data?.code)) || /频繁|稍后再试/.test(data?.message||data?.msg||'')) {
+            pauseUntil=Date.now()+5*60*1000;
+            fail('网易云暂时限制检索，已暂停 5 分钟。不会自动重试。');
+          }
+          if (!data?.result || (data.code!=null && data.code!==200)) fail('未取得有效检索结果，请稍后再试。');
+          const list=(data.result.songs || []).slice(0,30).filter(s=>/^\d{1,16}$/.test(String(s?.id))).map(s=>({
+            id:String(s.id),name:String(s.name||'').slice(0,150),
+            artist:(s.artists||[]).map(a=>a.name).filter(Boolean).join('、').slice(0,100),
+            album:String(s.album?.name||'').slice(0,120),
+            durationMs:Number.isFinite(s.duration)&&s.duration>0?s.duration:0
+          }));
+          searches.delete(cacheKey);
+          if (searches.size>=40) searches.delete(searches.keys().next().value);
+          searches.set(cacheKey,{time:Date.now(),rows:list});
+          return list;
+        })();
+        searchJobs.set(cacheKey,job.finally(()=>searchJobs.delete(cacheKey)));
+      }
+      rows=await searchJobs.get(cacheKey);
+    }
+    const songs=rows.filter(s=>s.id!==cur);
+    if(!songs.length)fail('未在网易云搜到其他同名或关联版本');
+    return {songs,reference:rows.find(s=>s.id===cur)||null,cached};
   }
 
   async function catalog(song, songId = '') {
@@ -278,7 +339,7 @@
   }
 
   function isGeminiNative(cfg) {
-    return /generativelanguage\.googleapis\.com$/i.test(new URL(cfg.endpoint).hostname) && !/\/openai$/i.test(cfg.endpoint);
+    return new URL(cfg.endpoint).hostname === 'generativelanguage.googleapis.com' && !/\/openai$/i.test(cfg.endpoint);
   }
 
   async function geminiGenerate(cfg, bodyObj, task, timeout = 120000) {
@@ -286,7 +347,7 @@
     const base = cfg.endpoint.replace(/\/v1$/, '/v1beta');
     const url = `${base}/models/${model}:generateContent`;
     return request(url, {
-      task, timeout,
+      task, timeout, signal: cfg.signal,
       headers: cfg.key ? { 'x-goog-api-key': cfg.key } : {},
       body: JSON.stringify(bodyObj)
     });
@@ -332,13 +393,13 @@
     return filterVerifiedFields(raw, verified);
   }
 
-  async function buildContextNote(data) {
+  async function buildContextNote(data, getComments = queryNeteaseComments) {
     const parts = [];
-    const hint = typeof data?.hint === 'string' ? data.hint.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+    const hint = typeof data?.hint === 'string' ? data.hint.replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').trim().slice(0, 3000) : '';
     if (hint) parts.push('用户风格/背景提示（仅供参考）：' + hint);
     if (data?.useComments && data?.songId) {
       try {
-        const { comments } = await queryNeteaseComments(data.songId);
+        const { comments } = await getComments(data.songId);
         const picks = comments.filter(c => c.relevant).slice(0, 3);
         const chosen = picks.length ? picks : comments.slice(0, 2);
         if (chosen.length) {
@@ -350,11 +411,12 @@
     return parts.join('\n\n');
   }
 
-  async function translateRows(cfg, rows, contextNote = '') {
+  async function translateRows(cfg, rows, contextNote = '', offset = 0) {
     const sysPrompt = contextNote ? TRANSLATE_PROMPT + '\n\n' + contextNote : TRANSLATE_PROMPT;
-    for (let start = 0; start < rows.length; start += 80) {
-      const part = rows.slice(start, start + 80);
-      const userJson = JSON.stringify(part.map((r, i) => ({ id: start + i, text: r.text })));
+    for (let start = 0; start < rows.length; start += batchSize) {
+      ensureActive(cfg.signal);
+      const part = rows.slice(start, start + batchSize);
+      const userJson = JSON.stringify(part.map((r, i) => ({ id: offset + start + i, text: r.text })));
       try {
         let rawText;
         if (isGeminiNative(cfg)) {
@@ -370,7 +432,7 @@
             { role: 'user', content: userJson }
           ];
           const res = await request(cfg.endpoint + '/chat/completions', {
-            key: cfg.key, task: '分段翻译',
+            key: cfg.key, task: '分段翻译', signal: cfg.signal,
             body: JSON.stringify({ model: cfg.model, messages })
           });
           rawText = res.choices?.[0]?.message?.content;
@@ -378,7 +440,7 @@
         const translated = readJSON(rawText);
         if (Object.keys(translated).length !== part.length) fail('译文分段数不符');
         part.forEach((row, i) => {
-          const t = translated[start + i];
+          const t = translated[offset + start + i];
           if (typeof t !== 'string' || !t.trim() || t.length > 1500) fail('译文缺行或格式异常');
           row.translation = t.replace(/\s+/g, ' ').trim();
         });
@@ -429,7 +491,7 @@
       const text = (res.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
       return validateMultimodalRows(readJSON(text));
     }
-    const format = ['mp3','wav'].includes(audio.ext) ? audio.ext : 'mp3';
+    const format = audio.ext;
     const res = await request(cfg.endpoint + '/chat/completions', {
       key: cfg.key, task: '多模态听歌对轴', timeout: 180000,
       body: JSON.stringify({
@@ -447,7 +509,8 @@
   }
 
   async function transcribe(cfg, audio, contextNote = '') {
-    if (!audio?.bytes || audio.bytes.length > 33554432 || !/^(mp3|mp4|mpeg|mpga|m4a|wav|webm|flac|ogg)$/.test(audio.ext)) fail('音频格式或大小不符合要求');
+    if (!audio?.bytes || audio.bytes.length > 33554432 || !audioFormats.includes(audio.ext)) fail('音频格式或大小不符合要求');
+    if (!audioTypes(cfg).includes(audio.ext)) fail('当前多模态接口仅接受 MP3 或 WAV，请改选文件或配置专用转写模型。');
     if (!cfg.asr) return transcribeMultimodal(cfg, audio, contextNote);
     const binary = atob(audio.bytes);
     const bytes = new Uint8Array(binary.length);
@@ -473,99 +536,82 @@
     return translateRows(cfg, rows, contextNote);
   }
 
-  function bytesToBase64(u8) {
-    let bin = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < u8.length; i += chunk) {
-      bin += String.fromCharCode(...u8.subarray(i, i + chunk));
-    }
-    return btoa(bin);
-  }
 
-  async function fetchCurrentSongAudio(songId) {
-    if (!/^\d{1,16}$/.test(String(songId || ''))) fail('当前页面缺少有效的歌曲 ID');
-    const url = `https://music.163.com/song/media/outer/url?id=${songId}.mp3`;
-    let buf, ct = '';
-    try {
-      if (managed) {
-        const res = await new Promise((resolve, reject) => GM_xmlhttpRequest({
-          method: 'GET', url, responseType: 'arraybuffer', anonymous: true, timeout: 30000,
-          onerror: reject, ontimeout: reject, onabort: reject,
-          onload: r => resolve({ status: r.status, headers: r.responseHeaders || '', buf: r.response })
-        }));
-        if (res.status < 200 || res.status >= 300) fail('拉取音源失败');
-        const m = res.headers.match(/^content-type:\s*([^\r\n]+)/im);
-        ct = m ? m[1].trim().toLowerCase() : '';
-        buf = new Uint8Array(res.buf);
-      } else {
-        const res = await fetch(url, { credentials: 'omit', redirect: 'follow', cache: 'no-store', signal: AbortSignal.timeout(30000) });
-        if (!res.ok) fail('拉取音源失败');
-        ct = (res.headers.get('content-type') || '').toLowerCase();
-        buf = new Uint8Array(await res.arrayBuffer());
-      }
-    } catch { fail('拉取当前歌曲音频失败或超时，可改点“本地音频对轴”手动选择文件'); }
-    if (!buf || buf.length < 16384 || ct.includes('text/html') || ct.includes('application/json')) {
-      fail('当前曲目为 VIP 或版权受限音源，无法自动拉取音频，请改点“本地音频对轴”手动选文件');
-    }
-    if (buf.length > 24 * 1024 * 1024) fail('当前歌曲音频超过 24 MiB，请分段裁剪后使用“本地音频对轴”');
-    const ext = ct.includes('mp4') || ct.includes('m4a') ? 'm4a' : ct.includes('flac') ? 'flac' : 'mp3';
-    return { ext, bytes: bytesToBase64(buf) };
-  }
-
-  async function translateExisting(cfg, lines, contextNote = '') {
+  function validateLines(lines) {
     if (!Array.isArray(lines) || !lines.length || lines.length > 1000) fail('没有可翻译的带时间轴原文行');
-    const rows = lines.map((r, i, a) => {
+    return lines.map((r, i, a) => {
       const text = typeof r.text === 'string' ? r.text.replace(/\s+/g, ' ').trim() : '';
       if (!Number.isSafeInteger(r.ms) || r.ms < 0 || (i && r.ms <= a[i - 1].ms) || !text || text.length > 1200) {
         fail('原文时间轴或内容格式异常，请先校对原文');
       }
       return { ms: r.ms, text };
     });
-    const res = await translateRows(cfg, rows, contextNote);
-    if (res.warning) fail(res.warning);
+  }
+
+  async function translateExisting(cfg, lines, contextNote = '', offset = 0) {
+    const rows = validateLines(lines);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset + rows.length > 1000) fail('翻译分批序号异常');
+    const res = await translateRows(cfg, rows, contextNote, offset);
+    if (res.warning) fail(res.warning.replace('仅保留原文预览，未写入译文。', '未写入译文。'));
     return { rows: res.rows, transOnly: true };
   }
 
   async function processAI(cfg, action, data) {
     let result;
-    if (action === 'aiAudio') {
+    if (action === 'aiAudio' || action === 'aiListen') {
+      if (!data.audio?.bytes) fail('请先选择有权提供的本地音频文件。');
       const ctx = await buildContextNote(data);
       result = await transcribe(cfg, data.audio, ctx);
-    } else if (action === 'aiListen') {
-      const [audio, ctx] = await Promise.all([fetchCurrentSongAudio(data.songId), buildContextNote(data)]);
-      result = await transcribe(cfg, audio, ctx);
     } else if (action === 'aiTranslate') {
-      const ctx = await buildContextNote(data);
-      result = await translateExisting(cfg, data.lines, ctx);
+      const ctx = typeof data.contextNote === 'string' ? data.contextNote.slice(0, 4000) : await buildContextNote(data);
+      result = await translateExisting(cfg, data.lines, ctx, data.offset);
     } else result = await search(cfg, data.song, data.query, data.songId);
     if (cfg.key.length >= 6 && JSON.stringify(result).includes(cfg.key)) fail('响应包含敏感信息，已丢弃');
     return result;
   }
 
-  const actions = ['aiConfig','aiRun','aiAudio','aiCatalog','aiListen','aiTranslate','aiComments','aiSameSong','aiState'];
+  const actions = ['aiRun','aiAudio','aiCatalog','aiListen','aiTranslate','aiComments','aiSameSong'];
+  // 配置标识仅由隔离脚本使用。授权提示与实际请求之间切换接口时必须重新确认。
+  function stateOf(cfg) {
+    if (!cfg) return { configured: false, model: '' };
+    return {
+      configured: true, model: cfg.model, origin: new URL(cfg.endpoint).origin,
+      revision: cfg.revision || JSON.stringify([cfg.endpoint, cfg.model, cfg.asr]), types: audioTypes(cfg)
+    };
+  }
 
   if (typeof document === 'undefined') {
+    const inFlight = new Map();
     chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       if (sender.id !== chrome.runtime.id || !sender.url?.startsWith('https://music.163.com/')) return;
-      if (!actions.includes(msg.action)) return;
+      if (![...actions,'aiState','aiStop'].includes(msg.action)) return;
+      const id = JSON.stringify([sender.tab?.id, sender.documentId || sender.frameId, msg.jobId]);
+      if (msg.action === 'aiStop') {
+        inFlight.get(id)?.abort();
+        respond({ stopped: true });
+        return;
+      }
+      const controller = msg.action === 'aiTranslate' && msg.jobId ? new AbortController() : null;
+      if (controller) inFlight.set(id, controller);
       (async () => {
         if (msg.action === 'aiState') {
           const { ai } = await chrome.storage.session.get('ai');
-          return { configured: Boolean(ai), model: ai?.model || '' };
-        }
-        if (msg.action === 'aiConfig') {
-          await chrome.runtime.openOptionsPage();
-          return { status: '已打开扩展设置，保存后回到这里查询、听歌或翻译。' };
+          return stateOf(ai);
         }
         if (msg.action === 'aiCatalog') return catalog(msg.data.song, msg.data.songId);
         if (msg.action === 'aiComments') return queryNeteaseComments(msg.data.songId);
         if (msg.action === 'aiSameSong') return queryNeteaseSameSong(msg.data.query || msg.data.song, msg.data.songId);
         const { ai } = await chrome.storage.session.get('ai');
         if (!ai) fail('请先点“配置 API”。重启浏览器或重载扩展后需重新配置密钥。');
+        if (msg.revision && stateOf(ai).revision !== msg.revision) fail('接口设置已变更，请重新发起操作。');
         const cfg = config(ai.endpoint, ai.model, ai.key, ai.asr);
-        if (cfg.origin.startsWith('https:') && !await chrome.permissions.contains({ origins: [cfg.origin + '/*'] })) fail('请重新配置并授权接口站点');
+        if (!await chrome.permissions.contains(hostAccess(cfg))) fail('请重新配置并授权接口站点');
+        cfg.signal = controller?.signal;
+        ensureActive(cfg.signal);
         return processAI(cfg, msg.action, msg.data);
-      })().then(respond, e => respond({ error: e.message }));
+      })().finally(() => {
+        if (controller && inFlight.get(id) === controller) inFlight.delete(id);
+      }).then(respond, e => respond({ error: e.message }));
       return true;
     });
     return;
@@ -573,116 +619,349 @@
 
   if (!managed && location.protocol === 'chrome-extension:') {
     const el = key => document.getElementById(key);
-    const say = text => { el('message').textContent = text; };
+    const embedded = typeof window !== 'undefined' && window.parent !== window;
+    const site = 'https://music.163.com';
+    // 内嵌页只通知高度和配置变更。接口、Key 与权限申请都留在扩展源内。
+    function notifyParent(event) {
+      if (embedded) window.parent.postMessage({type:'ncm-ai-settings', event,
+        height:Math.ceil(document.querySelector('main').getBoundingClientRect().height)},site);
+    }
+    if (embedded) {
+      if (location.hash !== '#panel' || location.ancestorOrigins?.[0] !== site) {
+        document.querySelector('main').replaceChildren();
+        return;
+      }
+      document.documentElement.classList.add('inline');
+      new ResizeObserver(() => notifyParent('size')).observe(document.querySelector('main'));
+      notifyParent('size');
+    }
+    const say = (text, error = false) => {
+      el('message').dataset.error = String(error);
+      el('message').textContent = text;
+    };
     const load = async () => {
       const { base, model, asr } = await chrome.storage.local.get(['base','model','asr']);
       el('base').value = base || '';
       el('model').value = model || '';
       el('asr').value = asr || '';
+      if (asr && el('audioSettings')) el('audioSettings').open = true;
       const { ai } = await chrome.storage.session.get('ai');
-      if (ai) say('本次会话已启用 ' + ai.model + '。更换配置时请重新输入密钥。');
+      if (ai) say('当前使用 ' + stateOf(ai).origin + ' · ' + ai.model + '。更新配置时请重新输入密钥。');
     };
-    el('save').onclick = async () => {
+    el('base').addEventListener('input', () => {
+      if (el('key').value) {
+        el('key').value = '';
+        say('接口地址已修改，请为新地址重新输入密钥。');
+      }
+    });
+    // 同一表单只执行一次变更，申请权限前不插入异步等待。
+    function exclusive(task) {
+      return async () => {
+        if (el('save').disabled) return;
+        el('save').disabled = el('clear').disabled = true;
+        try { await task(); }
+        finally { el('save').disabled = el('clear').disabled = false; }
+      };
+    }
+    el('save').onclick = exclusive(async () => {
       try {
         const cfg = config(el('base').value, el('model').value, el('key').value, el('asr').value);
-        const allowed = cfg.origin.startsWith('http:') || await chrome.permissions.request({ origins: [cfg.origin + '/*'] });
+        cfg.revision = crypto.randomUUID();
+        const allowed = await chrome.permissions.request(hostAccess(cfg));
         if (!allowed) fail('未授予接口站点权限，配置未更改。');
         await chrome.storage.local.set({ base: cfg.endpoint, model: cfg.model, asr: cfg.asr });
         await chrome.storage.session.set({ ai: cfg });
         el('key').value = '';
-        say('配置已保存。回到网易云，可使用联网查资料、听当前歌对轴、本地音频对轴或 AI 译当前原词。');
-      } catch (e) { say(e.message); }
-    };
-    el('clear').onclick = async () => {
-      const fixed = new Set(['https://music.163.com/*','https://*.music.126.net/*','https://itunes.apple.com/*','https://musicbrainz.org/*','https://en.wikipedia.org/*']);
-      const { origins } = await chrome.permissions.getAll();
-      const extra = (origins || []).filter(s => !fixed.has(s));
-      await chrome.storage.session.remove('ai');
-      await chrome.storage.local.remove(['base','model','asr']);
-      if (extra.length) await chrome.permissions.remove({ origins: extra });
+        notifyParent('changed');
+        say('已保存 ' + cfg.origin + ' · ' + cfg.model + '。未发送测试请求。\n可选音频格式为 ' + audioTypes(cfg).join('、').toUpperCase() + '。');
+      } catch (e) { say(e.message, true); }
+    });
+    el('clear').onclick = exclusive(async () => {
       for (const id of ['base','model','asr','key']) el(id).value = '';
-      say('已清除 AI 配置及可选接口权限。');
-    };
-    load();
+      try {
+        await chrome.storage.session.remove('ai');
+        notifyParent('changed');
+        await chrome.storage.local.remove(['base','model','asr']);
+        const fixed = new Set(['https://music.163.com/*','https://itunes.apple.com/*','https://musicbrainz.org/*','https://en.wikipedia.org/*']);
+        const { origins } = await chrome.permissions.getAll();
+        const extra = (origins || []).filter(s => !fixed.has(s));
+        if (extra.length && !await chrome.permissions.remove({ origins: extra })) {
+          say('已清除 AI 配置。请在扩展详情中检查接口权限。', true);
+          return;
+        }
+        say('已清除 AI 配置及可选接口权限。');
+      } catch { say('清除未完成，请重新打开设置检查配置和扩展权限。', true); }
+    });
+    load().catch(() => say('加载 AI 设置失败，请重新打开扩展。', true));
     return;
   }
 
+  // 升级后彻底停用 v1 的持久密钥，不读取旧值作为执行凭据。
+  const gmGet = (k, d = '') => { try { return typeof GM_getValue === 'function' ? GM_getValue(k, d) : d; } catch { return d; } };
+  const gmSet = (k, v) => { try { GM_setValue(k, v); } catch {} };
+  function gmDel(key) {
+    try {
+      GM_deleteValue(key);
+      return GM_getValue(key, null) == null;
+    } catch { return false; }
+  }
+  const clearedOldKey = !managed || gmDel('ncm_ai_key');
   // 两种安装方式同时启用时不能重复请求计费接口。
   if (document.documentElement.hasAttribute('data-ncm-wiki-ai')) return;
   document.documentElement.setAttribute('data-ncm-wiki-ai', '1');
-  const gmGet = (k, d = '') => { try { return typeof GM_getValue === 'function' ? GM_getValue(k, d) : d; } catch { return d; } };
-  const gmSet = (k, v) => { try { if (typeof GM_setValue === 'function') GM_setValue(k, v); } catch {} };
-  const gmDel = k => { try { if (typeof GM_deleteValue === 'function') GM_deleteValue(k); } catch {} };
-  let gmConfig = null, running = false;
-  if (managed) {
-    try {
-      const savedBase = gmGet('ncm_ai_base', ''), savedModel = gmGet('ncm_ai_model', '');
-      const savedKey = gmGet('ncm_ai_key', ''), savedAsr = gmGet('ncm_ai_asr', '');
-      if (savedBase && savedModel) gmConfig = config(savedBase, savedModel, savedKey, savedAsr);
-    } catch { gmConfig = null; }
-  }
+  let gmConfig = null, running = null, checkpoint = null;
+  const readState = () => managed ? stateOf(gmConfig) : chrome.runtime.sendMessage({ action: 'aiState' });
+  let stateVersion = 0;
   const syncState = async () => {
+    const version = ++stateVersion;
     try {
-      if (managed) {
-        document.documentElement.setAttribute('data-ncm-wiki-ai-model', gmConfig?.model || '');
-      } else {
-        const st = await chrome.runtime.sendMessage({ action: 'aiState' });
-        if (st && !st.error) document.documentElement.setAttribute('data-ncm-wiki-ai-model', st.configured ? st.model : '');
-      }
+      const st = await readState();
+      if (version !== stateVersion) return;
+      if (st && !st.error) document.documentElement.setAttribute('data-ncm-wiki-ai-model', st.configured ? st.model : '');
+      if (checkpoint && checkpoint.revision !== st?.revision) checkpoint = null;
+      const panel=document.getElementById('ncm-subtitle-importer-bar')?.shadowRoot?.querySelector('[data-ai-settings]');
+      panel?.dispatchEvent(new CustomEvent('ncm-ai-state'));
     } catch {}
   };
   syncState();
   window.addEventListener('focus', syncState);
-  function setupManager() {
-    const base = prompt('API 根地址（留空确定可清除配置，如 https://api.example.com/v1）', gmConfig?.endpoint || '');
-    if (base == null) return '已取消设置';
-    if (!base.trim()) {
-      gmConfig = null;
-      for (const k of ['ncm_ai_base','ncm_ai_model','ncm_ai_key','ncm_ai_asr']) gmDel(k);
-      return '已清除已保存的 AI 配置';
+  if (!managed) window.addEventListener('message', event => {
+    if (event.origin !== 'chrome-extension://' + chrome.runtime.id ||
+        event.data?.type !== 'ncm-ai-settings') return;
+    const root=document.getElementById('ncm-subtitle-importer-bar')?.shadowRoot;
+    const frame=root?.querySelector('[data-ai-settings] iframe');
+    if (!frame?.contentWindow || event.source !== frame.contentWindow) return;
+    const {event:kind,height}=event.data;
+    if (kind==='changed') syncState();
+    if (Number.isFinite(height)) {
+      frame.style.height=Math.max(120,Math.min(660,Math.ceil(height)+2))+'px';
+      frame.removeAttribute('aria-busy');
+      frame.nextElementSibling?.remove();
     }
-    const model = prompt('模型名称（填写服务商提供的模型 ID）', gmConfig?.model || '');
-    if (model == null) return '已取消设置';
-    const asr = prompt('专用转写模型（可选；若上方模型支持音频输入或只需查资料/翻译可留空）', gmConfig?.asr || '');
-    if (asr == null) return '已取消设置';
-    const keyHint = gmConfig?.key ? '输入 API Key（留空则沿用已保存的密钥；本机免密可留空）' : '输入 API Key（仅存在油猴隔离存储，网页无法读取；本机免密可留空）';
-    const keyInput = prompt(keyHint, '');
+  });
+  function extensionSettings(slot) {
+    const frame=document.createElement('iframe');
+    frame.title='配置 AI 接口';
+    frame.referrerPolicy='no-referrer';
+    frame.setAttribute('aria-busy','true');
+    frame.src=chrome.runtime.getURL('ai-options.html')+'#panel';
+    slot.replaceChildren(frame);
+    setTimeout(()=>{
+      if (!frame.isConnected || !frame.hasAttribute('aria-busy')) return;
+      const hint=document.createElement('p');
+      hint.textContent='若设置未显示，可点浏览器工具栏的歌词助手图标。';
+      frame.after(hint);
+    },4000);
+  }
+
+  function saveManager(base, model, asr) {
+    const notice = clearedOldKey ? '' : '未能确认清除旧版密钥，请在脚本管理器内检查存储。\n';
+    const { endpoint } = parseEndpoint(base);
+    if (!model.trim() || model.length > 150) fail('请填写模型名称');
+    const keyInput = prompt(notice+'请为 ' + endpoint + ' 输入 API Key。\n密钥仅在当前页面有效。本机免密服务可留空。\n输入时密钥可见，请注意屏幕隐私。', '');
     if (keyInput == null) return '已取消设置';
-    const finalKey = keyInput.trim() || gmConfig?.key || '';
-    gmConfig = config(base, model, finalKey, asr);
+    gmConfig = { ...config(base, model, keyInput, asr), revision: crypto.randomUUID() };
+    checkpoint = null;
     gmSet('ncm_ai_base', gmConfig.endpoint);
     gmSet('ncm_ai_model', gmConfig.model);
-    gmSet('ncm_ai_key', gmConfig.key);
     gmSet('ncm_ai_asr', gmConfig.asr);
-    return '已保存配置：' + gmConfig.model;
+    return '本页已启用 ' + gmConfig.model + '，刷新后需重新配置。';
   }
-  function selectAudio() {
+  function managerSettings(slot) {
+    // 只在脚本管理器的隔离环境中创建表单。密钥始终在浏览器原生提示中输入。
+    const host=document.createElement('div');
+    const panel=host.attachShadow({mode:'closed'});
+    slot.replaceChildren(host);
+    function add(parent, tag, text='') {
+      const el=document.createElement(tag);
+      el.textContent=text;
+      parent.append(el);
+      return el;
+    }
+    add(panel,'style',`
+      :host{display:block;font:13px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:#242830}
+      div{display:flex;flex-wrap:wrap;gap:8px 12px}
+      label{display:block;flex:1 1 180px;min-width:0}label:first-child{flex-basis:250px}
+      input,button{box-sizing:border-box;background:white;border:1px solid #d7dbe1;border-radius:7px;font:inherit;color:inherit;padding:6px 10px}
+      input{width:100%;margin-top:3px}
+      button{cursor:pointer}button:first-child{background:#ce2833;color:white;border-color:#ce2833}
+      summary{cursor:pointer}details{margin-top:6px}
+      p,output{display:block;margin:6px 0;color:#646b78;font-size:12px;overflow-wrap:anywhere}
+      output:empty{display:none}output[data-error=true]{color:#ad1926}
+      :focus-visible{outline:2px solid #3972ae;outline-offset:1px}
+    `);
+    function field(parent,label,value,placeholder) {
+      const input=add(add(parent,'label',label),'input');
+      Object.assign(input,{value,placeholder,autocomplete:'off',spellcheck:false});
+      return input;
+    }
+    const row=add(panel,'div');
+    const base=field(row,'API 根地址',gmConfig?.endpoint || gmGet('ncm_ai_base'),'https://api.example.com/v1');
+    const model=field(row,'模型名称',gmConfig?.model || gmGet('ncm_ai_model'),'服务商提供的模型 ID');
+    const options=add(panel,'details');
+    add(options,'summary','音频转写设置');
+    const asr=field(options,'专用转写模型（可选）',gmConfig?.asr || gmGet('ncm_ai_asr'),'留空使用上方模型');
+    options.open=!!asr.value;
+    add(panel,'p','保存时在浏览器弹窗输入密钥，仅本页有效。输入时可见，请注意屏幕隐私。');
+    const actionsRow=add(panel,'div');
+    const message=add(panel,'output');
+    message.setAttribute('aria-live','polite');
+    function control(label,run) {
+      const b=add(actionsRow,'button',label);
+      b.type='button';
+      b.onclick=event=>{
+        if (!event.isTrusted || !host.isConnected) return;
+        try {
+          if (running) fail('请等待当前操作结束或停止翻译后再更改设置。');
+          message.textContent=run();
+          message.dataset.error='false';
+          syncState();
+        } catch (e) {
+          message.textContent=e.message;
+          message.dataset.error='true';
+        }
+      };
+    }
+    control('保存配置',()=>saveManager(base.value,model.value,asr.value));
+    control('清除配置',()=>{
+      gmConfig=checkpoint=null;
+      base.value=model.value=asr.value='';
+      const cleared=['ncm_ai_base','ncm_ai_model','ncm_ai_key','ncm_ai_asr'].map(gmDel);
+      return cleared.every(Boolean) ? '已清除本页配置及本机记录。' : '已清除本页配置，请在脚本管理器中检查本机记录。';
+    });
+  }
+  function selectAudio(types) {
     // 文件选择器不插入页面，页面脚本不能通过查询输入框读取音频。
     return new Promise((resolve, reject) => {
       const input = document.createElement('input');
       input.type = 'file';
-      input.accept = '.mp3,.mp4,.mpeg,.mpga,.m4a,.wav,.webm,.flac,.ogg';
+      input.accept = types.map(t => '.' + t).join(',');
       input.oncancel = () => resolve(null);
       input.onchange = async () => {
         const file = input.files[0];
         if (!file) return resolve(null);
+        const ext = file.name.split('.').pop().toLowerCase();
+        if (!types.includes(ext)) return reject(new Error('当前接口仅支持 ' + types.join('、').toUpperCase() + '，未发送音频。'));
         if (!file.size || file.size > 24 * 1024 * 1024) return reject(new Error('请选择非空且不超过 24 MiB 的音频'));
         const reader = new FileReader();
         reader.onerror = () => reject(new Error('读取音频失败'));
-        reader.onload = () => resolve({ ext: file.name.split('.').pop().toLowerCase(), bytes: reader.result.split(',')[1] });
+        reader.onload = () => resolve({ ext, bytes: reader.result.split(',')[1] });
         reader.readAsDataURL(file);
       };
-      input.click();
+      try {
+        if (typeof input.showPicker === 'function') input.showPicker();
+        else input.click();
+      } catch { reject(new Error('无法打开文件选择器，请重新点击并及时确认。未发送音频。')); }
     });
   }
-  // 只响应用户在工具栏的真实点击，网页消息不能触发带密钥的请求。
+  function deliver(job, result) {
+    if (job.button.isConnected) {
+      job.button.dispatchEvent(new CustomEvent('ncm-ai-result', { detail: JSON.stringify(result) }));
+    }
+  }
+  function progress(job, message) {
+    job.button.dispatchEvent(new CustomEvent('ncm-ai-progress', { detail: message }));
+  }
+  function resumeHint(job) {
+    const n = job.saved?.rows.length || 0;
+    if (!n || checkpoint !== job.saved || n >= job.total) return '';
+    return '已完成前 ' + (n / batchSize) + ' 批（' + n + '/' + job.total + ' 行）。保持原文、提示和配置不变，在本页再次点翻译即可继续。';
+  }
+  function stopTranslation(job) {
+    if (job?.action !== 'aiTranslate' || running !== job) return;
+    running = null;
+    job.controller?.abort();
+    if (job.saved && !job.saved.rows.length && checkpoint === job.saved) checkpoint = null;
+    if (!managed) {
+      try { chrome.runtime.sendMessage({ action: 'aiStop', jobId: job.id }).catch(() => {}); } catch {}
+    }
+    deliver(job, { status: '翻译已停止，已发出的请求仍可能计费。' + resumeHint(job) });
+  }
+  window.addEventListener('pagehide', () => {
+    stopTranslation(running);
+    gmConfig = checkpoint = running = null;
+  });
+
+  async function sendWorker(message) {
+    let reply;
+    try { reply = await chrome.runtime.sendMessage(message); }
+    catch { fail('扩展连接中断，请刷新网易云后重试'); }
+    if (!reply || reply.error) fail(reply?.error || '扩展暂时没有响应');
+    return reply;
+  }
+  async function requireState() {
+    const state = managed ? stateOf(gmConfig) : await sendWorker({ action: 'aiState' });
+    if (!state.configured) fail(managed ? '请先点“配置 API”。密钥仅在当前页面有效。' : '请先点“配置 API”。重启浏览器或重载扩展后需重新配置密钥。');
+    return state;
+  }
+
+  // 断点只留在当前隔离脚本的内存里。完全匹配原词、时间、提示、选区与接口才续传。
+  async function translateBatches(job, data) {
+    const lines = validateLines(data.lines);
+    const { revision } = await requireState();
+    const signal = job.controller.signal;
+    ensureActive(signal);
+    const signature = JSON.stringify([data.songId, data.song, lines, data.hint, data.useComments, revision]);
+    if (checkpoint?.signature !== signature) checkpoint = { signature, revision, rows: [] };
+    const saved = job.saved = checkpoint;
+    job.total = lines.length;
+    const count = Math.ceil(job.total / batchSize);
+    if (saved.contextNote == null) {
+      if (data.useComments) progress(job, '正在整理本次翻译的热评参考…');
+      saved.contextNote = await buildContextNote(data, managed ? queryNeteaseComments :
+        songId => sendWorker({ action: 'aiComments', data: { songId } }));
+    }
+    const resumed = saved.rows.length > 0;
+    while (saved.rows.length < job.total) {
+      ensureActive(signal);
+      if (!job.button.isConnected) return;
+      const offset = saved.rows.length;
+      const part = { lines: lines.slice(offset, offset + batchSize), offset, contextNote: saved.contextNote };
+      progress(job, (resumed ? '继续翻译' : '正在翻译') + '第 ' + (offset / batchSize + 1) + '/' + count +
+        ' 批，已完成 ' + offset + '/' + job.total + ' 行。');
+      const result = managed
+        ? await processAI({ ...gmConfig, signal }, 'aiTranslate', part)
+        : await sendWorker({ action: 'aiTranslate', data: part, revision, jobId: job.id });
+      ensureActive(signal);
+      if (!Array.isArray(result.rows) || result.rows.length !== part.lines.length ||
+          result.rows.some((row, i) => row.ms !== part.lines[i].ms || row.text !== part.lines[i].text || !row.translation?.trim())) {
+        fail('本批译文与原文不匹配，已拒绝使用。');
+      }
+      saved.rows.push(...result.rows);
+    }
+    checkpoint = null;
+    return { rows: saved.rows, transOnly: true };
+  }
+
+  // 仍只响应用户在工具栏的真实点击。先同步刷新编辑器快照，再从同一轮点击读取请求。
   document.addEventListener('click', async event => {
-    if (!event.isTrusted || running) return;
+    if (!event.isTrusted) return;
     const button = event.composedPath()[0]?.closest?.('button[data-action]');
     const action = button?.dataset.action;
-    if (!actions.includes(action) || button.disabled) return;
+    if ((!actions.includes(action) && action !== 'aiStop' && action !== 'aiConfig') || button.disabled) return;
     const root = button.getRootNode();
     if (root.host !== document.getElementById('ncm-subtitle-importer-bar') || !root.host) return;
+    if (running && !running.button.isConnected) {
+      stopTranslation(running);
+      running = null;
+    }
+    if (action==='aiConfig') {
+      const slot=root.querySelector('[data-ai-settings]');
+      if (slot?.hidden && !running) {
+        try { managed ? managerSettings(slot) : extensionSettings(slot); }
+        catch { slot.replaceChildren(); }
+      }
+      return;
+    }
+    if (action === 'aiStop') {
+      event.stopPropagation();
+      stopTranslation(running);
+      return;
+    }
+    if (running || !button.dispatchEvent(new CustomEvent('ncm-ai-prepare', { cancelable: true }))) {
+      event.stopPropagation();
+      return;
+    }
     const info = root.querySelector('[data-ai-song]');
     const hintInput = root.querySelector('[data-ai-hint]');
     const useCommentsCb = root.querySelector('[data-ai-comments]');
@@ -690,35 +969,50 @@
       song: action === 'aiCatalog' ? info?.dataset.query : info?.textContent,
       query: info?.dataset.query || '',
       songId: info?.dataset.songId || '',
-      hint: hintInput?.value?.trim() || '',
+      hint: (info?.dataset.promptHint ?? hintInput?.value ?? '').trim().slice(0, 3000),
       useComments: !!useCommentsCb?.checked
     };
-    const deliver = result => button.dispatchEvent(new CustomEvent('ncm-ai-result', { detail: JSON.stringify(result) }));
-    running = true;
+    const job = running = { button, action };
     let result;
     try {
-      if (action === 'aiAudio') {
-        data.audio = await selectAudio();
-        delete data.song;
-        if (!data.audio) result = { status: '已取消选择，未上传音频。' };
-        if (!button.isConnected) return;
-      } else if (action === 'aiTranslate') {
-        const rawLines = info?.dataset.origLines || '[]';
-        data.lines = JSON.parse(rawLines);
-        if (!Array.isArray(data.lines) || !data.lines.length) result = { error: '左侧原文栏没有带时间轴的有效歌词行' };
-      }
-      if (!result && managed) {
-        if (action === 'aiConfig') { result = { status: setupManager() }; syncState(); }
-        else if (action === 'aiCatalog') result = await catalog(data.song, data.songId);
+      if (action === 'aiTranslate') {
+        job.id = crypto.randomUUID();
+        job.controller = new AbortController();
+        data.lines = JSON.parse(info?.dataset.origLines || '[]');
+        result = await translateBatches(job, data);
+      } else if (action === 'aiAudio' || action === 'aiListen') {
+        const state = await requireState();
+        if (running !== job || !button.isConnected) return;
+        const source = '所选文件的完整音频';
+        const extra = data.useComments ? '、热评摘录' : '';
+        if (!confirm('将把' + source + '与提示' + extra + '发送至 ' + state.origin + ' 进行转写和翻译，可能产生费用。请确认你有权分享这段音频。继续吗？')) {
+          result = { status: '已取消，未发送音频。' };
+        } else {
+          data.audio = await selectAudio(state.types);
+          if (!data.audio) result = { status: '已取消选择，未发送音频。' };
+          if (running !== job || !button.isConnected) return;
+          if (!result) result = managed ? await processAI(gmConfig, action, data)
+            : await sendWorker({ action, data, revision: state.revision });
+        }
+      } else if (managed) {
+        if (action === 'aiCatalog') result = await catalog(data.song, data.songId);
         else if (action === 'aiComments') result = await queryNeteaseComments(data.songId);
         else if (action === 'aiSameSong') result = await queryNeteaseSameSong(data.query || data.song, data.songId);
         else if (!gmConfig) result = { error: '请先配置 API' };
         else result = await processAI(gmConfig, action, data);
-      } else if (!result) {
-        result = await chrome.runtime.sendMessage({ action, data: action === 'aiConfig' ? undefined : data });
+      } else {
+        result = await sendWorker({ action, data });
       }
-    } catch (e) { result = { error: managed || /音频|音源|原文|热评|版本/.test(e.message) ? e.message : '扩展连接中断，请刷新网易云后重试' }; }
-    finally { running = false; }
-    setTimeout(() => deliver(result || { error: '接口不可用' }), 0);
+    } catch (e) {
+      const hint = resumeHint(job);
+      result = { error: (e.message || '请求失败') + (hint ? '\n' + hint : '') };
+    } finally {
+      // 让页面先完成本次点击、建立写回快照。已取消的旧请求不得占用新请求的结果槽。
+      setTimeout(() => {
+        if (running !== job) return;
+        running = null;
+        deliver(job, result || { error: '接口不可用' });
+      }, 0);
+    }
   }, true);
 })();

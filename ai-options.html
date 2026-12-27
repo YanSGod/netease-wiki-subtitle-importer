@@ -5,36 +5,59 @@
 <title>AI 接口设置 · 网易云歌词助手</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;min-width:380px;background:#f6f7f9;color:#242830;font:13.5px/1.6 system-ui,"Microsoft YaHei",sans-serif}
-main{width:min(500px,100%);margin:0 auto;padding:22px 24px 20px;background:#fff}
-@media (min-width:560px){main{margin:6vh auto 24px;padding:28px 32px;border-radius:14px;border:1px solid #e3e6eb;box-shadow:0 10px 35px #1e283409}}
-small{color:#646b78;font-size:12px;font-weight:600}
-h1{font-size:19px;margin:4px 0 0}
-p{font-size:12.5px;color:#646b78;margin:6px 0 12px}
-.tip{background:#f7f8fa;border:1px solid #e3e6eb;border-radius:8px;padding:8px 11px;color:#454e5d;font-size:12px;margin:10px 0 12px}
+body{margin:0;width:396px;max-width:100vw;background:#f6f7f9;color:#242830;font:13px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(520px,100%);margin:0 auto;padding:18px 22px;background:#fff}
+@media (min-width:560px){body{width:auto}main{margin:6vh auto 24px;padding:28px 32px;border-radius:14px;border:1px solid #e3e6eb;box-shadow:0 10px 35px #1e283409}}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+small{color:#646b78;font-size:12px;font-weight:500}
+h1{font-size:18px;margin:0}
+p{font-size:12px;color:#555d6a;margin:4px 0 9px}
+.tip{background:#f2f9f8;border-left:3px solid #117d78;border-radius:3px 7px 7px 3px;padding:7px 10px;color:#235855;font-size:12px;margin:10px 0 12px}
 label{display:block;margin:11px 0 4px;font-weight:600;font-size:13px}
-input,button{font:inherit;border:1px solid #d7dbe1;border-radius:8px;background:white;padding:8px 11px;color:inherit}
+details{margin:12px 0}summary{cursor:pointer;color:#505965}summary:hover{color:#ad1926}
+input,button{font:inherit;border:1px solid #d7dbe1;border-radius:7px;background:white;padding:7px 11px;color:inherit}
 input{width:100%}
-button{cursor:pointer;margin:4px 6px 0 0}
-#save{background:#cb2632;color:white;border-color:#cb2632;font-weight:600}
+button{cursor:pointer;margin:3px 6px 0 0}
+#save{background:#ce2833;color:white;border-color:#ce2833;font-weight:600}
 button:hover{filter:brightness(.95)}
-output{display:block;margin-top:12px;color:#245950;font-size:12.5px;white-space:pre-line}
-input:focus{outline:2px solid #3972ae;outline-offset:1px}
+output{display:block;margin-top:10px;color:#245950;font-size:12px;white-space:pre-line;overflow-wrap:anywhere}
+output:empty{display:none}output[data-error=true]{color:#ad1926}
+:focus-visible{outline:2px solid #3972ae;outline-offset:1px}
+.inline body{width:auto;background:#fff}
+.inline main{margin:0;padding:1px 4px 4px;max-width:none;width:100%;border:0;border-radius:0;box-shadow:none}
+.inline header,.inline .tip{display:none}
+.inline label{margin:0 0 4px;font-weight:500}
+.inline input,.inline button{padding:6px 10px}
+.inline .connection{display:grid;gap:8px 12px;grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+.inline .connection label{grid-row:1;margin:0}
+.inline .connection input{grid-row:2}
+.inline details{margin:7px 0}
+.inline details[open] summary{margin-bottom:6px}
+.inline output{margin:6px 0 0}
+@media(max-width:460px){
+  .inline .connection{display:block}
+  .inline .connection label{margin:6px 0 3px}
+}
 </style>
 <main>
-<small>网易云 Wiki 歌词助手 1.0.0</small>
-<h1>AI 接口设置</h1>
-<div class="tip">使用入口：在网易云歌曲页点「编辑百科歌词」，工具栏内「AI 助手」即可使用。多源查版本、热评参考、搜站内同曲均免密钥。</div>
-<p>支持任意兼容 OpenAI 协议的云端/本机接口，以及原生兼容的 HTTP API。按服务商文档填写地址与模型 ID 即可。</p>
+<header><h1>AI 接口设置</h1><small>歌词助手 3.2.0</small></header>
+<div class="tip">使用 AI 时，所选原文、提示或音频会发给下方服务商。</div>
+<div class="connection">
 <label for="base">API 根地址</label>
-<input id="base" type="url" autocomplete="off" placeholder="https://api.example.com/v1">
+<input id="base" type="url" autocomplete="off" spellcheck="false" aria-describedby="provider" placeholder="https://api.example.com/v1">
 <label for="model">模型名称</label>
 <input id="model" autocomplete="off" placeholder="填写服务商提供的模型 ID">
-<label for="asr">专用转写模型（可选）</label>
-<input id="asr" autocomplete="off" placeholder="留空则直接由上方模型处理音频（需模型支持）">
+</div>
+<p id="provider">支持 OpenAI 兼容接口和 Gemini 原生接口。仅本机允许 HTTP。</p>
 <label for="key">API Key</label>
-<input id="key" type="password" autocomplete="off" placeholder="本机免密服务可留空">
-<p>密钥仅保留至浏览器退出或扩展重载，地址与模型保存在本机。</p>
+<input id="key" type="password" autocomplete="off" aria-describedby="privacy" placeholder="本机免密服务可留空">
+<p id="privacy">密钥在浏览器退出或扩展重载后失效。本机仅记住地址和模型。</p>
+<details id="audioSettings">
+<summary>音频转写设置</summary>
+<label for="asr">专用转写模型（可选）</label>
+<input id="asr" autocomplete="off" aria-describedby="formats" placeholder="留空时由上方模型直接处理音频">
+<p id="formats">OpenAI 兼容多模态模式仅接受 MP3 和 WAV。</p>
+</details>
 <button id="save" type="button">保存配置</button><button id="clear" type="button">清除配置</button>
 <output id="message" aria-live="polite"></output>
 </main>
