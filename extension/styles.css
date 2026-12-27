@@ -1,0 +1,2 @@
+/* 仅约束容器。工具栏的控件样式保留在 Shadow DOM。 */
+#ncm-subtitle-importer-bar { display: block; min-width: 0; max-width: 100%; }
