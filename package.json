@@ -1,0 +1,9 @@
+﻿{
+  "name": "netease-wiki-subtitle-importer",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check"
+  }
+}
