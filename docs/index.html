@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网易云歌词助手｜双语歌词校对与字幕导入 · YanSGod</title>
+  <meta name="description" content="在网易云音乐百科导入 LRC、SRT 等文件，按时间对照原文和译文，检查漏译与时间标签。可选油猴脚本、Chrome 或 Edge 扩展，也可先下载离线演示。">
+  <link rel="canonical" href="https://yansgod.github.io/netease-wiki-subtitle-importer/">
+  <meta name="theme-color" content="#f9f5eb">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:title" content="网易云歌词助手｜双语歌词校对与字幕导入 · YanSGod">
+  <meta property="og:description" content="把歌词或字幕按时间分栏，找出漏译和错位。选择浏览器安装方式，或先用离线演示试一遍。">
+  <meta property="og:url" content="https://yansgod.github.io/netease-wiki-subtitle-importer/">
+  <meta property="og:image" content="https://yansgod.github.io/netease-wiki-subtitle-importer/harbor-cover.jpg">
+  <meta property="og:image:width" content="2172">
+  <meta property="og:image:height" content="724">
+  <meta property="og:image:alt" content="网易云歌词助手，海湾里的渡轮和灯塔">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #09243b;
+      --soft: #455968;
+      --sea: #075e70;
+      --rust: #aa3d25;
+      --line: #cecfc6;
+      --paper: #f9f5eb;
+    }
+    * { box-sizing: border-box }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 1rem/1.8 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-text-size-adjust: 100%;
+    }
+    .wrap { width: min(1086px, 92%); margin-inline: auto }
+    a { color: var(--sea); text-underline-offset: .24em }
+    a:hover { color: var(--rust) }
+    a:focus-visible, summary:focus-visible { outline: 3px solid #d7502e; outline-offset: 5px }
+    a, summary { touch-action: manipulation }
+    h1, h2, h3, p, ol { margin: 0 }
+    h1, h2, h3 { text-wrap: balance; line-height: 1.4 }
+    h1 { font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: .02em }
+    h2 { font-size: clamp(1.3rem, 2.5vw, 1.65rem) }
+    h3 { font-size: 1.075rem; margin-bottom: .4rem }
+    header, nav, footer { display: flex; align-items: center; justify-content: space-between }
+    header { min-height: 64px; gap: 1rem }
+    header a { text-decoration: none; color: var(--ink); padding-block: .55rem }
+    .owner { font-size: 1.05rem; font-weight: 750; display: inline-flex; align-items: center; gap: .55rem }
+    .wave { width: 30px; height: 28px; color: #ca4f34 }
+    nav, footer { gap: clamp(1rem, 3vw, 2rem); font-size: .93rem }
+    nav a { font-weight: 600 }
+    .cover { display: block; width: 100%; height: auto; border-radius: 9px }
+    .intro { padding-top: clamp(1.25rem, 3vw, 2rem); scroll-margin-top: 1rem }
+    .intro p { margin: .35rem 0 1.1rem; color: var(--soft); text-wrap: pretty }
+    .choices {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .choices a {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: center;
+      gap: .17rem .6rem;
+      padding: 1rem clamp(.8rem, 1.9vw, 1.45rem);
+      color: #fff;
+      text-decoration: none;
+      background: var(--sea);
+      border-radius: 7px;
+      border: 1px solid transparent;
+    }
+    .choices a:nth-child(2) { background: var(--ink) }
+    .choices a:last-child { color: var(--ink); background: #fffaf3; border-color: #bb8e71 }
+    .choices small { font-size: .85rem; opacity: .9 }
+    .choices strong { grid-column: 1; line-height: 1.5; font-size: clamp(1rem, 1.75vw, 1.18rem) }
+    .choices svg { grid-area: 1 / 2 / 3; width: 1.45rem; height: 1.45rem }
+    .choices a:last-child svg { color: var(--rust) }
+    .choices a:hover strong { text-decoration: underline; text-underline-offset: .25em }
+    .hint { font-size: .9rem; margin-top: .85rem; color: var(--soft) }
+    .section {
+      margin-top: clamp(2rem, 5vw, 3.5rem);
+      padding-top: 1.65rem;
+      border-top: 1px solid var(--line);
+      display: grid;
+      grid-template-columns: minmax(12rem, 1fr) 2.35fr;
+      gap: 2rem;
+      scroll-margin-top: 1rem;
+    }
+    .section h2 { position: relative; padding-left: 1rem }
+    .section h2::before { content: ""; width: 5px; height: 1.1em; position: absolute; top: .14em; left: 0; background: #d35838 }
+    .body { min-width: 0; overflow-wrap: anywhere }
+    .body p, .body ol { color: #364f60 }
+    .body article + article { margin-top: 1.6rem }
+    ol { padding-left: 1.5rem }
+    li { padding-left: .15rem }
+    li + li { margin-top: .35rem }
+    li::marker { color: var(--rust); font-weight: 650 }
+    details { padding-block: .95rem; border-bottom: 1px solid var(--line) }
+    details:first-child { padding-top: 0 }
+    summary { font-weight: 650; cursor: pointer; font-size: 1.075rem }
+    summary::marker { color: var(--sea) }
+    details p { margin-top: .6rem }
+    code { font: .94em ui-monospace, Consolas, monospace; color: var(--sea) }
+    .more { margin-top: 1.2rem }
+    footer { flex-wrap: wrap; margin-top: 3rem; padding-block: 1.5rem 2.5rem; border-top: 1px solid var(--line) }
+    footer span { color: var(--soft) }
+    footer div { display: flex; flex-wrap: wrap; gap: .5rem 1.45rem }
+    @media (max-width: 850px) {
+      .choices { grid-template-columns: 1fr; gap: .6rem }
+      .choices a { padding: .7rem 1rem; gap: 0 .75rem }
+      .choices strong { font-size: 1.08rem }
+      .section { grid-template-columns: 1fr; gap: 1.15rem }
+    }
+    @media (max-width: 540px) {
+      .wrap { width: calc(100% - 2.25rem) }
+      header { min-height: 54px; gap: .45rem; flex-wrap: wrap }
+      header, nav { font-size: .88rem }
+      nav { gap: .85rem }
+      .owner { gap: .28rem; font-size: .95rem }
+      .wave { width: 24px }
+      .cover { border-radius: 5px }
+      .intro p { font-size: .94rem; line-height: 1.7; margin-bottom: .8rem }
+      .section { margin-top: 2rem; padding-top: 1.35rem }
+      footer { margin-top: 2rem }
+    }
+    @media (max-width: 350px) { .wave { display: none } nav { gap: .6rem } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="owner" href="https://github.com/YanSGod/netease-wiki-subtitle-importer" aria-label="YanSGod 的 GitHub 项目">
+        <svg class="wave" aria-hidden="true" viewBox="0 0 32 26" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+          <path d="M2 12v2m5-6v10m5-16v22m5-17v12m5-9v6m5-4v2"/>
+        </svg>YanSGod
+      </a>
+      <nav aria-label="页面导航">
+        <a href="#setup">安装步骤</a>
+        <a href="#examples">校对示例</a>
+        <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/blob/main/GUIDE.md">指南 ↗</a>
+      </nav>
+    </header>
+    <main>
+      <img class="cover" src="./harbor-cover.jpg" alt="网易云歌词助手，海湾里的渡轮和灯塔" width="2172" height="724" fetchpriority="high">
+      <section class="intro" aria-labelledby="headline">
+        <h1 id="headline">导入字幕，校对双语歌词和时间轴</h1>
+        <p>网易云歌词助手是一款非官方工具。在网易云音乐百科的歌词编辑页拖入 LRC 或 SRT，就能按时间对照原文和译文，找出漏译和错位。</p>
+        <div class="choices">
+          <a href="https://raw.githubusercontent.com/YanSGod/netease-wiki-subtitle-importer/main/netease-wiki-subtitle-importer.user.js">
+            <small>已经装了 Tampermonkey</small>
+            <strong>安装油猴脚本</strong>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M6 5h13v13"/></svg>
+          </a>
+          <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.2.0/netease-wiki-subtitle-importer-extension-v3.2.0.zip">
+            <small>想直接加载扩展包 · ZIP</small>
+            <strong>下载 Chrome / Edge 扩展</strong>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v13m-6-6 6 6 6-6M4 16v5h16v-5"/></svg>
+          </a>
+          <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.2.0/demo.html">
+            <small>只想试一试 · 免安装</small>
+            <strong>下载离线演示</strong>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v13m-6-6 6 6 6-6M4 16v5h16v-5"/></svg>
+          </a>
+        </div>
+        <p class="hint">脚本和扩展只选一种。离线演示使用内置示例，无需登录或填写密钥。</p>
+      </section>
+
+      <section class="section" id="setup" aria-labelledby="setup-title">
+        <h2 id="setup-title">下载后怎么用？</h2>
+        <div class="body">
+          <details>
+            <summary>油猴脚本</summary>
+            <p>在脚本管理器中确认安装，刷新网易云音乐歌曲页，点「编辑百科歌词」。在编辑器里找到「导入文件」，就可以选择本地字幕了。</p>
+          </details>
+          <details>
+            <summary>Chrome / Edge 扩展</summary>
+            <p>先解压 ZIP。用 Chrome 打开 <code>chrome://extensions/</code>，用 Edge 打开 <code>edge://extensions/</code>。开启开发者模式，选择「加载已解压的扩展程序」，找到直接包含 <code>manifest.json</code> 的目录。刷新歌曲页，点「编辑百科歌词」。</p>
+          </details>
+          <details>
+            <summary>离线演示</summary>
+            <p>用浏览器打开下载好的 <code>demo.html</code>。点「校对原译」，看看第 4 行缺了什么。修改示例只会影响本地演示，练习时不用打开网易云音乐。</p>
+          </details>
+        </div>
+      </section>
+
+      <section class="section" id="examples" aria-labelledby="examples-title">
+        <h2 id="examples-title">两种常见的校对场景</h2>
+        <div class="body">
+          <article>
+            <h3>原文和译文分成了两个文件</h3>
+            <ol>
+              <li>把两份文件一起拖到工具栏。先检查原文和译文的位置，放反了就交换顺序。</li>
+              <li>勾选「只看异常」，点时间回到对应行，检查漏译和时间标签。</li>
+              <li>改完点「重新预览」。确认两栏内容和时间都对了，再写入编辑器。</li>
+            </ol>
+          </article>
+          <article>
+            <h3>一份双语字幕里，日文和中文放错了栏</h3>
+            <p>有些日文句子全是汉字，容易被误判。如果每段都是第一行放原文、后面放翻译，预览时可选「首行原文，其余译文」。只有个别行放反时，用该行的「⇄」交换原译即可。</p>
+          </article>
+          <p class="more"><a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/blob/main/GUIDE.md">查看完整指南，了解时间轴调整、草稿备份和导出</a></p>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="privacy-title">
+        <h2 id="privacy-title">提交与隐私</h2>
+        <div class="body">
+          <article>
+            <h3>写入后还需要手动提交</h3>
+            <p>助手保留网易云音乐的编辑权限和只读限制。写入只会更新编辑器里的内容，请核对稿件和百科资料，再由你决定是否提交审核。</p>
+          </article>
+          <article>
+            <h3>普通校对无需 AI</h3>
+            <p>草稿和队列保存在浏览器本地，清除站点数据可能丢失记录。请定期备份，别在备注中填写密钥。使用可选的 AI 功能时，所选原文、提示或音频会发往你配置的接口。</p>
+          </article>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span>网易云歌词助手 · YanSGod</span>
+      <div>
+        <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer">GitHub 源码</a>
+        <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases">版本下载</a>
+        <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/issues">反馈问题</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
