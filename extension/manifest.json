@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "网易云歌词助手",
-  "version": "3.3.0",
-  "description": "在网易云音乐百科导入 LRC 歌词和 SRT 字幕，逐行校对双语歌词与时间轴。支持 AI 翻译、同曲译文查询、本地录音对轴和投稿管理。",
+  "version": "3.4.0",
+  "description": "把双语 SRT 字幕导入网易云音乐百科，按原文或译文在上分栏，校对时间轴并导出 LRC 歌词。支持同曲译文查询、本地录音对轴、AI 翻译和投稿管理。",
   "permissions": [
     "storage"
   ],

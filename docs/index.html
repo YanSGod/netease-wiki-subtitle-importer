@@ -3,20 +3,37 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>网易云歌词助手｜双语歌词校对与字幕导入 · YanSGod</title>
-  <meta name="description" content="在网易云音乐百科导入 LRC、SRT 等文件，按时间对照原文和译文，检查漏译与时间标签。可选油猴脚本、Chrome 或 Edge 扩展，也可先下载离线演示。">
+  <title>网易云歌词助手｜双语 SRT 字幕导入、LRC 歌词校对与导出 · YanSGod</title>
+  <meta name="description" content="把双语 SRT 字幕导入网易云音乐百科，按原文或译文在上分栏，检查漏译和时间轴，导出双语 LRC。下载油猴脚本、Chrome 或 Edge 扩展，或用离线演示和两份示例字幕试一遍。">
   <link rel="canonical" href="https://yansgod.github.io/netease-wiki-subtitle-importer/">
   <meta name="theme-color" content="#f9f5eb">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="zh_CN">
-  <meta property="og:title" content="网易云歌词助手｜双语歌词校对与字幕导入 · YanSGod">
-  <meta property="og:description" content="把歌词或字幕按时间分栏，找出漏译和错位。选择浏览器安装方式，或先用离线演示试一遍。">
+  <meta property="og:title" content="网易云歌词助手｜双语 SRT 字幕导入、LRC 歌词校对与导出 · YanSGod">
+  <meta property="og:description" content="双语 SRT 里译文在上也能分栏。下载两份字幕，用离线演示试试校对原译、导出 LRC。">
   <meta property="og:url" content="https://yansgod.github.io/netease-wiki-subtitle-importer/">
   <meta property="og:image" content="https://yansgod.github.io/netease-wiki-subtitle-importer/harbor-cover.jpg">
   <meta property="og:image:width" content="2172">
   <meta property="og:image:height" content="724">
   <meta property="og:image:alt" content="网易云歌词助手，海湾里的渡轮和灯塔">
   <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "网易云歌词助手",
+    "alternateName": "网易云 Wiki 字幕/歌词与 AI 助手",
+    "url": "https://yansgod.github.io/netease-wiki-subtitle-importer/",
+    "description": "在网易云音乐百科导入双语 SRT 字幕、校对时间轴并导出 LRC 歌词。",
+    "applicationCategory": "BrowserApplication",
+    "softwareVersion": "3.4.0",
+    "isAccessibleForFree": true,
+    "inLanguage": "zh-CN",
+    "author": {"@type": "Person", "name": "YanSGod", "url": "https://github.com/YanSGod"},
+    "license": "https://github.com/YanSGod/netease-wiki-subtitle-importer/blob/main/LICENSE",
+    "downloadUrl": "https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/tag/v3.4.0"
+  }
+  </script>
   <style>
     :root {
       color-scheme: light;
@@ -139,33 +156,33 @@
       </a>
       <nav aria-label="页面导航">
         <a href="#setup">安装步骤</a>
-        <a href="#examples">校对示例</a>
+        <a href="#examples">双语示例</a>
         <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/blob/main/GUIDE.md">指南 ↗</a>
       </nav>
     </header>
     <main>
       <img class="cover" src="./harbor-cover.jpg" alt="网易云歌词助手，海湾里的渡轮和灯塔" width="2172" height="724" fetchpriority="high">
       <section class="intro" aria-labelledby="headline">
-        <h1 id="headline">导入字幕，校对双语歌词和时间轴</h1>
-        <p>网易云歌词助手是一款非官方工具。在网易云音乐百科的歌词编辑页拖入 LRC 或 SRT，就能按时间对照原文和译文，找出漏译和错位。</p>
+        <h1 id="headline">网易云歌词助手 · 导入双语 SRT，校对并导出 LRC</h1>
+        <p>把字幕拖进网易云音乐百科的歌词编辑页。原文和译文按时间排成两栏，哪句漏译、哪行错位，一眼就能找到。译文在上时也能整份换过来。</p>
         <div class="choices">
           <a href="https://greasyfork.org/zh-CN/scripts/613284">
             <small>已经装了 Tampermonkey</small>
             <strong>在油叉安装脚本</strong>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M6 5h13v13"/></svg>
           </a>
-          <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.3.0/netease-wiki-subtitle-importer-extension-v3.3.0.zip">
+          <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.4.0/netease-wiki-subtitle-importer-extension-v3.4.0.zip">
             <small>想直接加载扩展包 · ZIP</small>
             <strong>下载 Chrome / Edge 扩展</strong>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v13m-6-6 6 6 6-6M4 16v5h16v-5"/></svg>
           </a>
-          <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.3.0/demo.html">
+          <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.4.0/demo.html">
             <small>只想试一试 · 免安装</small>
             <strong>下载离线演示</strong>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v13m-6-6 6 6 6-6M4 16v5h16v-5"/></svg>
           </a>
         </div>
-        <p class="hint">脚本和扩展只选一种。离线演示使用内置示例，无需登录或填写密钥。</p>
+        <p class="hint">非官方工具，脚本和扩展只选一种。也可以从 GitHub <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.4.0/netease-wiki-subtitle-importer.user.js">下载 3.4.0 油猴脚本</a>，或<a href="#examples">先试两份示例字幕</a>。</p>
       </section>
 
       <section class="section" id="setup" aria-labelledby="setup-title">
@@ -187,8 +204,16 @@
       </section>
 
       <section class="section" id="examples" aria-labelledby="examples-title">
-        <h2 id="examples-title">两种常见的校对场景</h2>
+        <h2 id="examples-title">怎么导入双语 SRT 字幕？</h2>
         <div class="body">
+          <article>
+            <h3>一份文件，原文和译文上下排列</h3>
+            <ol>
+              <li>下载<a href="./harbor.srt" download>英文在上的 SRT</a> 和<a href="./harbor-zh-first.srt" download>中文在上的 SRT</a>。两份文件都用了七块虚构的港口指示牌。</li>
+              <li>在浏览器打开离线演示，把第一份拖到工具栏。第一行左边应是 <code>Harbor entrance</code>，右边是「港口入口」。</li>
+              <li>点「取消」，拖入第二份，选「首行译文，其余原文」。两份预览应当一致。确认写入后，点「导出 LRC」保存。</li>
+            </ol>
+          </article>
           <article>
             <h3>原文和译文分成了两个文件</h3>
             <ol>
@@ -199,7 +224,7 @@
           </article>
           <article>
             <h3>一份双语字幕里，日文和中文放错了栏</h3>
-            <p>有些日文句子全是汉字，容易被误判。如果每段都是第一行放原文、后面放翻译，预览时可选「首行原文，其余译文」。只有个别行放反时，用该行的「⇄」交换原译即可。</p>
+            <p>有些日文句子全是汉字，容易被误判。如果日文在上、中文在下，预览时选「首行原文，其余译文」。只有个别行放反时，用该行的「⇄」交换原译。想恢复默认规则，点「自动识别多行」。</p>
           </article>
           <p class="more"><a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/blob/main/GUIDE.md">查看完整指南，了解时间轴调整、草稿备份和导出</a></p>
         </div>

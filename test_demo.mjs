@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { waitFor } from './editor-fixture.mjs';
+import fs from 'node:fs';
+import { waitFor, file } from './editor-fixture.mjs';
 import { html } from './demo.mjs';
 
 // 在内存加载与分发件相同的 file: 文档，不使用浏览器数据或外部资源。
@@ -12,6 +13,7 @@ function demo(t, url = 'file:///demo.html') {
   const { window: w } = new JSDOM(html, {
     url, runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: logs,
     beforeParse(win) {
+      win.TextDecoder = TextDecoder;
       for (const name of ['fetch', 'prompt', 'open', 'XMLHttpRequest']) {
         win[name] = function () { unexpected.push(name); throw new Error('离线演示意外调用 ' + name); };
       }
@@ -46,6 +48,52 @@ function demo(t, url = 'file:///demo.html') {
   button('aiTranslate').closest('details').querySelector('summary').click();
   return { doc, find, button, read, ready, select, translate };
 }
+
+test('离线演示 · 用两份站点样例依次拖入、取消、改分栏、确认和导出 LRC', async t => {
+  const p = demo(t);
+  const win = p.doc.defaultView;
+  const before = p.read();
+  const drop = async name => {
+    const event = new win.Event('drop', { bubbles: true, cancelable: true });
+    const srt = file(name, fs.readFileSync(new URL('./docs/' + name, import.meta.url)));
+    Object.defineProperty(event, 'dataTransfer', { value: { files: [srt] } });
+    p.find('section').dispatchEvent(event);
+    await p.ready();
+    assert.equal(p.find('.preview').hidden, false);
+  };
+  const action = async key => {
+    const b = p.button(key);
+    assert.ok(!b.hidden && !b.disabled, key);
+    b.click();
+    await p.ready();
+  };
+  const cells = () => Array.from(p.doc.getElementById('ncm-subtitle-importer-bar').shadowRoot
+    .querySelectorAll('.pair[data-time] textarea[data-side]'), el => el.value);
+  await drop('harbor.srt');
+  const expected = cells();
+  assert.equal(expected.length, 14);
+  assert.deepEqual(expected.slice(0, 2), ['Harbor entrance', '港口入口']);
+  await action('cancel');
+  await drop('harbor-zh-first.srt');
+  await action('asTransFirst');
+  assert.deepEqual(cells(), expected);
+  assert.deepEqual(p.read(), before);
+  await action('confirm');
+  let blob;
+  win.URL.createObjectURL = value => { blob = value; return 'blob:example'; };
+  win.URL.revokeObjectURL = () => {};
+  win.HTMLAnchorElement.prototype.click = function () { assert.match(this.download, /\.lrc$/); };
+  await action('lrc');
+  const text = await new Promise((resolve, reject) => {
+    const reader = new win.FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+  assert.deepEqual(text.trim().split('\n').map(line => line.slice(line.indexOf(']') + 1)), expected);
+  await action('undo');
+  assert.deepEqual(p.read(), before);
+});
 
 test('离线 AI 助手 · 同页配置示例不索取密钥，联网功能不可用', async t => {
   const p = demo(t);

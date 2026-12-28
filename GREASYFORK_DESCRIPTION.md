@@ -8,7 +8,11 @@
 
 支持 LRC、SRT、VTT、ASS、SSA、TTML、XML、TXT 和可选的 `.wiki.json` 百科资料。可导出 LRC 或 SRT。**导入、校对、本地录音比对和导出任务单都无需密钥。**
 
-### 3.3 新功能
+### 双语 SRT 怎么分栏
+
+3.4 版可在预览里切换「首行译文，其余原文」和「首行原文，其余译文」。同一段只是折行时用「多行合为单语」。选错后点「自动识别多行」即可恢复。单行按原文处理，遇到缺译可在表里补上。
+
+### 其他工具
 
 - **外部 AI 翻译**　在「更多 → AI 助手」选择只补缺译、指定行重译或全文重译，展开「用外部 AI 翻译」，复制提示词或导出 Markdown 任务单。保留任务单指定的文件名和所选范围，拖回双语 LRC 后核对预览。已有原文时只合并对应译文。
 - **查同曲译文**　在「更多 → 同曲与资料」搜索同一首歌的其他版本，点「核查候选译文」。一次最多核查前 15 个候选，遇到限流会暂停。已有译文仍需核对完整性。
@@ -26,4 +30,4 @@
 
 原名「网易云 Wiki 字幕/歌词与 AI 助手」。升级后若脚本管理器中同时显示新旧两项，请只启用新版。油猴脚本和 Chrome / Edge 扩展任选一种即可。
 
-[使用指南](https://github.com/YanSGod/netease-wiki-subtitle-importer/blob/main/GUIDE.md) · [离线演示和浏览器扩展](https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/tag/v3.3.0) · [源代码](https://github.com/YanSGod/netease-wiki-subtitle-importer) · [反馈问题](https://github.com/YanSGod/netease-wiki-subtitle-importer/issues)
+[使用指南](https://github.com/YanSGod/netease-wiki-subtitle-importer/blob/main/GUIDE.md) · [离线演示和浏览器扩展](https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/tag/v3.4.0) · [源代码](https://github.com/YanSGod/netease-wiki-subtitle-importer) · [反馈问题](https://github.com/YanSGod/netease-wiki-subtitle-importer/issues)

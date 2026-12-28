@@ -52,6 +52,38 @@ test('SRT / WebVTT · 小时、样式、实体、同语折行、多行双语、�
   assert.throws(() => parse('a.srt', '00:01 --> 00:02\na\n00:02 --> 00:03\nb'), /分隔/);
 });
 
+test('多行字幕 · 译文在上时合并折行的原文，单行仍留在原文栏', () => {
+  const captions = '00:01.010 --> 00:03.500\n<b>东门</b><br>East\nGate\n\n00:04.800 --> 00:05.900\nExit';
+  for (const name of ['port.srt', 'port.vtt', 'port.txt']) {
+    const p = parse(name, captions, 'transFirst');
+    assert.deepEqual(join(p), ['[00:01.010]East Gate\n[00:04.800]Exit', '[00:01.010]东门']);
+    assert.equal(p.ambiguous.length, 0);
+    assert.equal(p.hasMultiline, true);
+  }
+  const ass = 'Dialogue: 0,0:00:01.01,0:00:03.50,Default,,0,0,0,,东门\\NEast\\nGate';
+  assert.deepEqual(join(parse('port.ass', ass, 'transFirst')), ['[00:01.010]East Gate', '[00:01.010]东门']);
+  assert.equal(parse('port.srt', '00:00 --> 00:03\nExit', 'transFirst').hasMultiline, false);
+  assert.deepEqual(join(lrc('[00:01]East Gate\n[00:01]东门', 'transFirst')), ['[00:01.000]East Gate', '[00:01.000]东门']);
+});
+
+test('示例文件 · 两种顺序的 SRT 和同名 LRC 都得到七组相同的原译及时间', () => {
+  const sample = (name, mode) => {
+    const parsed = parse(name, fs.readFileSync(new URL('./examples/' + name, import.meta.url), 'utf8'), mode);
+    return [parsed.orig, parsed.trans].map(rows => Array.from(rows, r => [r.ms, r.text]));
+  };
+  const expected = sample('harbor.lrc');
+  assert.deepEqual(expected.map(rows => rows.length), [7, 7]);
+  assert.deepEqual(sample('harbor.srt'), expected);
+  assert.deepEqual(sample('harbor-zh-first.srt', 'transFirst'), expected);
+});
+
+test('SRT · 文字中的标签、实体和箭头导出再导入仍是原样', () => {
+  const pair = ['[00:01.200]<Gate> &amp; Hall --> Pier', '[00:01.200]标记 <br> & <a>'];
+  const raw = exportText(...pair, 'srt');
+  assert.match(raw, /&lt;Gate&gt; &amp;amp; Hall --&gt; Pier/);
+  assert.deepEqual(join(parse('roundtrip.srt', raw, 'bi')), pair);
+});
+
 test('ASS / SSA · 默认列和自定义 Format、特效、逗号、换行', () => {
   const p = parse('a.ass', 'Dialogue: 0,0:00:05.75,0:00:08.95,Default,,0,0,0,,{\\k20}I know\\, you know, me too\\N我清楚');
   assert.equal(p.orig[0].text, 'I know, you know, me too');

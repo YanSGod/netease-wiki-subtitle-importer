@@ -129,6 +129,49 @@ test('SRT · 全汉字日文标出分栏待定，反复切换单语和首行拆�
   assert.deepEqual(p.storage, ['[00:01.200]東京\n[00:03.500]次の駅', '[00:01.200]东京\n[00:03.500]下一站']);
 });
 
+test('SRT · 反向分栏后可以恢复自动识别，保留编码和曲目提醒，不覆盖表内修改', async t => {
+  const { p, pair, act, drop, edit, recheck } = comparison(t);
+  const source = '\ufeff1\n00:00:01,200 --> 00:00:03,500\n东门\nEast\nGate';
+  await drop(file('12345_port.srt', Buffer.from(source, 'utf16le')));
+  assert.equal(p.button('asAutoLines').hidden, true);
+  assert.deepEqual(pair(1200), ['东门 East Gate', '']);
+  await act('asTransFirst');
+  assert.match(p.status(), /其他歌曲 ID/);
+  assert.match(p.status(), /UTF-16LE/);
+  assert.deepEqual(pair(1200), ['East Gate', '东门']);
+  await act('asAutoLines');
+  assert.deepEqual(pair(1200), ['东门 East Gate', '']);
+  await act('asTransFirst');
+  edit(1200, 1, '东侧入口');
+  for (const key of ['asAutoLines', 'asBi', 'asMono', 'confirm']) assert.equal(p.button(key).disabled, true);
+  assert.deepEqual(p.storage, ['', '']);
+  await recheck();
+  await act('confirm');
+  assert.deepEqual(p.storage, ['[00:01.200]East Gate', '[00:01.200]东侧入口']);
+  await act('undo');
+  assert.deepEqual(p.storage, ['', '']);
+});
+
+test('SRT · 改分行方式保留仅导译文的选择，锁定原文后仍只写右栏', async t => {
+  const { p, pair, act, drop } = comparison(t);
+  const source = '[00:01.20]East gate';
+  p.editors[0].setText(source, 'user');
+  const sample = file('port.srt', '00:01.200 --> 00:03.500\n东门\nEast Gate');
+  await drop(sample);
+  await act('asTrans');
+  await act('asTransFirst');
+  assert.deepEqual(pair(1200), ['East gate', '东门']);
+  assert.equal(p.button('confirm').textContent, '确认写入译文');
+  await act('cancel');
+  p.editors[0].disable();
+  await waitFor(() => p.button('orig').disabled, '原文锁定');
+  await drop(sample);
+  await act('asTransFirst');
+  assert.equal(p.button('asBoth').hidden, true);
+  await act('confirm');
+  assert.deepEqual(p.storage, [source, '[00:01.20]东门']);
+});
+
 test('跨页修改 · 筛选从首个异常开始，恢复列表与翻页不丢修改，重审后缺译消除', async t => {
   const { p, find, pair, label, visible, edit, act, recheck } = comparison(t);
   const tags = Array.from({length: 75}, (_, i) => '[00:' + String(Math.floor(i / 2)).padStart(2, '0') + (i % 2 ? '.50]' : '.00]'));

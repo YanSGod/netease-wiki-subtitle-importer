@@ -145,15 +145,16 @@
 
   function multiline(ms, parts, mode) {
     const lines = parts.map(compact).filter(Boolean);
+    if (lines.length < 2) return { ms, text: lines[0] || '' };
+    if (mode === 'transFirst') return { ms, text: lines.slice(1).join(' '), translation: lines[0], multiline: true };
     const chinese = s => /\p{Script=Han}/u.test(s) && !/[\u3040-\u30ff]/.test(s);
-    let split = -1;
-    if (lines.length > 1 && mode === 'bi') split = 1;
-    if (lines.length > 1 && mode === 'auto') {
+    let split = mode === 'bi' ? 1 : -1;
+    if (mode === 'auto') {
       const idx = lines.findIndex(chinese);
       if (idx > 0 && lines.slice(idx).every(chinese)) split = idx;
     }
-    return split < 0 ? { ms, text: lines.join(' '), ambiguous: mode === 'auto' && lines.length > 1 }
-      : { ms, text: lines.slice(0, split).join(' '), translation: lines.slice(split).join(' ') };
+    return split < 0 ? { ms, text: lines.join(' '), ambiguous: mode === 'auto', multiline: true }
+      : { ms, text: lines.slice(0, split).join(' '), translation: lines.slice(split).join(' '), multiline: true };
   }
 
   function subtitles(raw, mode) {
@@ -286,9 +287,9 @@
     if (ambiguous.length) {
       const times = ambiguous.slice(0, 5).map(ms => stamp(ms)).join('、');
       notes.add(ambiguous.length + ' 段多行字幕无法确定语种，已合并到原文（' + times +
-        (ambiguous.length > 5 ? ' 等' : '') + '）。若是双语，请选择“首行原文，其余译文”重新拆分。');
+        (ambiguous.length > 5 ? ' 等' : '') + '）。若是双语，请按文件顺序选“首行原文”或“首行译文”。');
     }
-    return { orig, trans, plain: [], ambiguous, notes: [...notes] };
+    return { orig, trans, plain: [], ambiguous, notes: [...notes], hasMultiline: cues.some(c => c.multiline) };
   }
 
   function uniqueRows(text, keepEmpty = false) {
@@ -344,6 +345,8 @@
     return { orig, trans, origAll, transAll, values, issues, details, summary };
   }
 
+  // 避免再次导入时把字面量 <br>、&amp; 或箭头当成字幕标记。
+  const escapeCue = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   function exportText(original, translated, ext) {
     const { orig, origAll, values, trans } = diff(original, translated);
     if (!orig.length || !orig.some(r => r.text)) fail('当前没有可导出的原文时间轴');
@@ -358,7 +361,7 @@
       }
       if (!text) return '';
       const end = origAll[i + 1]?.ms ?? ms + 3000;
-      return `${++cue}\n${stamp(ms, true)} --> ${stamp(end, true)}\n${text}${tr ? '\n' + tr : ''}`;
+      return `${++cue}\n${stamp(ms, true)} --> ${stamp(end, true)}\n${escapeCue(text)}${tr ? '\n' + escapeCue(tr) : ''}`;
     }).filter(Boolean).join(ext === 'lrc' ? '\n' : '\n\n') + '\n';
   }
 
@@ -3175,6 +3178,11 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
   return ranked;
 }
 
+  const lineModes = { auto: '自动识别多行', bi: '首行原文，其余译文', transFirst: '首行译文，其余原文', mono: '多行合为单语' };
+  const lineActions = { asAutoLines: 'auto', asBi: 'bi', asTransFirst: 'transFirst', asMono: 'mono' };
+  const importActions = ['asOrig', 'asTrans', 'asBoth', 'swapFiles', ...Object.keys(lineActions)];
+  const reviewActions = ['confirm', 'align', 'normalize', ...importActions];
+
   function panel(target,songId) {
     const bar = document.createElement('div');
     bar.id = BAR;
@@ -3256,10 +3264,9 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
     const switches = row(preview);
     button(switches, 'asOrig', '改为仅导原文');
     button(switches, 'asTrans', '改为仅导译文');
-    button(switches, 'asBoth', '恢复自动分栏');
+    button(switches, 'asBoth', '按内容选择目标栏');
     button(switches, 'swapFiles', '交换两个文件');
-    button(switches, 'asBi', '首行原文，其余译文');
-    button(switches, 'asMono', '多行合为单语');
+    for (const [key, mode] of Object.entries(lineActions)) button(switches, key, lineModes[mode]);
     const grid = node(preview, 'div');
     const source = node(preview, 'details', '', { className: 'source' });
     const sourceLabel = node(source, 'summary', '完整文本');
@@ -3364,7 +3371,7 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
     const settings = drawer('设置与导出', 'more');
     const options = row(settings);
     const encoding = select(options, '编码', { auto: '自动', 'utf-8': 'UTF-8', gb18030: 'GBK / GB18030', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', big5: 'Big5' });
-    const lines = select(options, '多行', { auto: '自动分辨', mono: '合并为单语', bi: '首行原文，其余译文' });
+    const lines = select(options, '多行', lineModes);
     const order = select(options, '双文件', { auto: '按文件名判断', normal: '原文在前', reverse: '译文在前' });
     const quickLabel = node(options, 'label', '', { className: 'aiOpt' });
     const quick = node(quickLabel, 'input', '', { type: 'checkbox' });
@@ -4006,7 +4013,7 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
         const disabled = busy || (!!aiRequest && name.startsWith('ai') && name !== 'aiStop') ||
           (blocked && !readOnly && name !== 'cancel' && !(name === 'undo' && formUndo)) ||
           (name === 'orig' && !!o?.locked) || (name === 'trans' && !!t?.locked) || (name === 'undo' && !undo && !formUndo) ||
-          (dirty && ['align','normalize','asOrig','asTrans','asBoth','asBi','asMono','swapFiles','confirm'].includes(name));
+          (dirty && reviewActions.includes(name));
         if (b.disabled !== disabled) b.disabled = disabled;
       }
     }
@@ -4173,9 +4180,9 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
       b.asTrans.hidden = !single || fixed || !!before[1]?.locked || result.text[0] === null;
       b.asBoth.hidden = !single || fixed || job.mode === 'auto' || before[0].locked || !!before[1]?.locked;
       b.swapFiles.hidden = files?.length !== 2;
-      const sub = single && /\.(srt|vtt|ass|ssa|txt)$/i.test(files[0].name);
-      b.asBi.hidden = !sub || job.lines === 'bi';
-      b.asMono.hidden = !sub || job.lines === 'mono';
+      for (const [key, mode] of Object.entries(lineActions)) {
+        b[key].hidden = !single || !files[0].hasMultiline || job.lines === mode;
+      }
       ui.switches.hidden = [...ui.switches.children].every(el=>el.hidden);
       const texts = result.text.map((s,i) => s ?? before[i]?.text ?? '');
       const enabled = texts.map((_,i) => !before[i]?.locked && (checking || result.text[i] !== null));
@@ -4208,7 +4215,7 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
             health.update();
             ui.source.hidden = value;
             b.cancel.textContent = value ? '放弃表内修改' : checking ? '关闭对照' : '取消';
-            for (const key of ['confirm','align','normalize','asOrig','asTrans','asBoth','asBi','asMono','swapFiles']) b[key].disabled = value || busy;
+            for (const key of reviewActions) b[key].disabled = value || busy;
           },
           onRecheck(edits) {
             run(async () => {
@@ -4228,6 +4235,18 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
       }
     }
 
+    // 重新分栏或交换文件时，曲目和编码提示也要保留。
+    function arrangeImport(parsed, mode, locked, order) {
+      const input = arrange(parsed, mode, locked, order);
+      for (const f of parsed) {
+        if (f.encoding !== 'utf-8') input.notes.push('检测到 ' + f.encoding.toUpperCase() + '，请检查是否乱码');
+      }
+      if (parsed.some(p => /_bilingual\.lrc$/i.test(p.name))) input.notes.push('请核对双语原文、译文和时间轴后确认写入。');
+      const namedIds = parsed.map(f=>f.name.match(/^(?:netease_|song[_-]?)?([1-9]\d{4,18})[._ -]/i)?.[1]).filter(Boolean);
+      if (namedIds.some(id=>id!==String(songId))) input.notes.unshift('文件名含其他歌曲 ID。请确认当前曲目 '+songId+' 与来源的版本、歌词和时间轴。');
+      return input;
+    }
+
     async function changeImport(name) {
       const { before, job } = pending;
       unchanged(before,get());
@@ -4235,15 +4254,12 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
       let {mode, lines, order} = job;
       if (name === 'asOrig' || name === 'asTrans') mode = name === 'asOrig' ? 'orig' : 'trans';
       if (name === 'asBoth') mode = 'auto';
-      if (name === 'asBi' || name === 'asMono') {
-        lines = name === 'asBi' ? 'bi' : 'mono';
-        if (name === 'asBi' && wiki?.importMode !== 'trans_only' && !before[1]?.locked) mode = 'auto';
-      }
-      const parsed = files.map(f=>({ ...parse(f.name,f.raw,lines), name:f.name }));
+      if (Object.hasOwn(lineActions, name)) lines = lineActions[name];
+      const parsed = files.map(f=>({ ...parse(f.name,f.raw,lines), name:f.name, encoding:f.encoding }));
       if (name === 'swapFiles') {
         order = order === 'auto' ? (job.first === files[0].name ? 'reverse' : 'normal') : order === 'reverse' ? 'normal' : 'reverse';
       }
-      const input = arrange(parsed,mode,before[0].locked,order);
+      const input = arrangeImport(parsed,mode,before[0].locked,order);
       input.notes.unshift('已调整导入方式，请重新核对目标栏。');
       await prepare(before,input,{ input,files,mode,lines,order,info,wiki,first:input.first,checkQueue:job.checkQueue,ambiguous:parsed.flatMap(f=>f.ambiguous||[]) });
     }
@@ -4299,7 +4315,6 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
         const parsed = await Promise.all(lyrics.map(async f => {
           const decoded = decode(await f.arrayBuffer(), encoding);
           const result = parse(f.name, decoded.text, lines);
-          if (decoded.encoding !== 'utf-8') result.notes.push('检测到 ' + decoded.encoding.toUpperCase() + '，请检查是否乱码');
           return { ...result, name: f.name, raw:decoded.text, encoding: decoded.encoding };
         }));
         const patch = parsed.find(p => /_ai_patch(?:\s*\(\d+\))?\.lrc$/i.test(p.name));
@@ -4316,12 +4331,9 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
             notes:['仅合并所选 ' + rows.length + ' 句，替换其中 ' + selection.overwrite + ' 句已有译文。请核对后确认写入。']};
           return importJob({input,info:patch.name,checkQueue}, before);
         }
-        const input = arrange(parsed, mode, before[0].locked, order);
-        if (parsed.some(p => /_bilingual\.lrc$/i.test(p.name))) input.notes.push('请核对双语原文、译文和时间轴后确认写入。');
-        const namedIds = parsed.map(f=>f.name.match(/^(?:netease_|song[_-]?)?([1-9]\d{4,18})[._ -]/i)?.[1]).filter(Boolean);
-        if (namedIds.some(id=>id!==String(songId))) input.notes.unshift('文件名含其他歌曲 ID。请确认当前曲目 '+songId+' 与来源的版本、歌词和时间轴。');
+        const input = arrangeImport(parsed, mode, before[0].locked, order);
         const info = parsed.map(p => p.name + ' · ' + p.encoding.toUpperCase()).join(' / ');
-        const filesInfo = parsed.map(({name,raw})=>({name,raw}));
+        const filesInfo = parsed.map(({name,raw,encoding,hasMultiline})=>({name,raw,encoding,hasMultiline}));
         await importJob({ input, info, wiki, files:filesInfo, mode, lines, order, first:input.first,checkQueue,
           ambiguous:parsed.flatMap(f=>f.ambiguous||[]) }, before);
       });
@@ -4410,7 +4422,7 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
         } else download(text, songId + '_ai_task.md');
         return say((copy ? '已复制' : '已导出') + caption + '，未上传。将结果保存为 ' + filename + '，按相同范围拖回预览。');
       }
-      if (pending?.job?.files && ['asOrig','asTrans','asBoth','swapFiles','asBi','asMono'].includes(name)) return changeImport(name);
+      if (pending?.job?.files && importActions.includes(name)) return changeImport(name);
       if (Object.hasOwn(aiTasks, name)) return requestAI(name);
       if (name === 'aiCancel') return resetAI('已放弃建议，未修改表单。');
       if (name === 'aiDownload' && suggestions?.lrc) return download(suggestions.lrc + '\n', 'netease_' + songId + '_草稿.lrc');
@@ -4740,7 +4752,7 @@ function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
     const root = document.documentElement;
     if (root.hasAttribute('data-ncm-subtitle-importer')) return;
     if (window !== window.top && window.frameElement?.id !== 'g_iframe') return;
-    root.setAttribute('data-ncm-subtitle-importer', '3.3.0');
+    root.setAttribute('data-ncm-subtitle-importer', '3.4.0');
     window.addEventListener('hashchange', schedule);
     window.addEventListener('popstate', schedule);
     window.addEventListener('pagehide', stop);
