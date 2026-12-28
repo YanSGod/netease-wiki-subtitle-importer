@@ -66,7 +66,6 @@ test('内容不同或剪掉中间片段，禁用整曲映射',async()=>{
 });
 test('纯静音、过短、取消任务与越界时不继续',async()=>{
   await assert.rejects(api.features([new Float32Array(rate*12)]),/声音/);
-  await assert.rejects(api.features([new Float32Array(400)]),/15 分钟/);
   await assert.rejects(context.audioAlignTools({check(){throw Error('取消');}}).compare(base,base),/取消/);
   const origin=await api.features([stretch(x,1,1.5)]);
   const result=await api.compare(origin,base);
@@ -75,6 +74,16 @@ test('纯静音、过短、取消任务与越界时不继续',async()=>{
   assert.throws(()=>map(100),/范围/);
   assert.throws(()=>map(40000),/范围/);
   assert.equal(map(2500),1000);
+});
+
+test('本地对轴允许恰好 10 秒和 30 分钟，超出一个采样即拒绝',async()=>{
+  // 只传声道长度，在首帧前中断，不分配半小时的 PCM。
+  const stop=new Error('已进入分析');
+  const probe=context.audioAlignTools({check(){throw stop;}});
+  for (const length of [10*rate,1800*rate])
+    await assert.rejects(probe.features([{length}]),error=>error===stop);
+  for (const length of [10*rate-1,1800*rate+1])
+    await assert.rejects(probe.features([{length}]),/10 秒到 30 分钟/);
 });
 
 test('重复片段无法唯一定位，禁用映射', async()=>{
@@ -127,7 +136,8 @@ test('本地选择文件、显式预览、重新选择、超限、取消和销�
   panel.refresh();
   assert.equal(analyze.disabled,true);
   assert.equal(preview.disabled,true);
-  set(a,x);
+  const maxBytes=96*1024*1024;
+  set(a,x,maxBytes);
   set(b,stretch(x,1,0.3,1));
   assert.equal(urls.size,2);
   assert.equal(left.controls && right.controls,true);
@@ -163,10 +173,12 @@ test('本地选择文件、显式预览、重新选择、超限、取消和销�
   assert.ok(left.currentTime>=19 && left.currentTime<=23);
   preview.click();
   assert.equal(previews.length,1);
-  set(b,x,49*1024*1024);
+  set(b,x,maxBytes+1);
+  assert.equal(right.hidden,true);
+  assert.equal(urls.size,1);
   analyze.click();
   await wait();
-  assert.match(status.textContent,/48 MB/);
+  assert.match(status.textContent,/96 Mi?B/);
   assert.equal(decoded.length,4);
   set(b,x);
   analyze.click();
@@ -175,6 +187,12 @@ test('本地选择文件、显式预览、重新选择、超限、取消和销�
   assert.equal(preview.disabled,true);
   assert.match(status.textContent,/已取消/);
   assert.equal(decoded.length,4);
+  set(a,{length:1800*rate+1});
+  analyze.click();
+  await wait();
+  assert.match(status.textContent,/原录音超过 30 分钟/);
+  assert.equal(decoded.length,5);
+  assert.equal(preview.disabled,true);
   assert.deepEqual(notifications,[]);
   clear.click();
   assert.equal(urls.size,0);

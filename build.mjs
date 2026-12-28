@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
-const VERSION = '3.2.0';
-const NAME = '网易云 Wiki 字幕/歌词与 AI 助手';
-const DESC = '在网易云音乐百科批量管理歌词稿件，查找同曲、比对本地录音、校对原译并跟踪投稿。支持字幕导入、本地草稿与可选的 AI 翻译、转写。';
+const VERSION = '3.3.0';
+const NAME = '网易云歌词助手';
+const DESC = '在网易云音乐百科导入 LRC 歌词和 SRT 字幕，逐行校对双语歌词与时间轴。支持 AI 翻译、同曲译文查询、本地录音对轴和投稿管理。';
 const NAMESPACE = 'https://github.com/YanSGod/netease-wiki-subtitle-importer';
 const HOMEPAGE = 'https://github.com/YanSGod/netease-wiki-subtitle-importer';
 const SUPPORT = 'https://github.com/YanSGod/netease-wiki-subtitle-importer/issues';
@@ -91,7 +91,7 @@ const manifest = {
   background: { service_worker: 'ai.js' },
   action: {
     default_popup: 'ai-options.html',
-    default_title: '网易云 Wiki 歌词与 AI 助手设置'
+    default_title: NAME + '设置'
   },
   options_page: 'ai-options.html',
   web_accessible_resources: [{ resources: ['ai-options.html'], matches: [MATCH] }],

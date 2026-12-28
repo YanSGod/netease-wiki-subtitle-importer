@@ -213,3 +213,73 @@ for(const code of [405,429])test('站内查询遇到 '+code+' 暂停，不将失
   assert.match((await run('second',2)).error,/暂停/);
   assert.equal(calls,1);
 });
+
+async function candidateStatusPanel(t) {
+  const p=mount(t);
+  p.doc.documentElement.dataset.ncmWikiAi='1';
+  const query=p.root.querySelector('.searchTerm');
+  const info=p.root.querySelector('[data-ai-song]');
+  const check=p.button('aiLyricStatus');
+  const message=()=>p.root.querySelector('.aiFields').previousElementSibling.textContent;
+  const prepare=btn=>btn.dispatchEvent(new p.w.CustomEvent('ncm-ai-prepare',{cancelable:true}));
+  const deliver=(btn,data)=>btn.dispatchEvent(new p.w.CustomEvent('ncm-ai-result',{detail:JSON.stringify(data)}));
+  const reference={id:'120001',name:'Harbor',artist:'Example',durationMs:100000};
+  const songs=[{...reference,id:'120003',name:'Harbor (Live)',durationMs:119000},{...reference,id:'120002'},reference];
+  query.value='Harbor';
+  assert.equal(check.hidden,true);
+  const search=p.button('aiSameSong');
+  assert.equal(prepare(search),true);
+  search.click();await p.ready();
+  deliver(search,{songs,reference});
+  assert.equal(check.hidden,false);
+  async function begin() {
+    assert.equal(prepare(check),true);
+    assert.deepEqual(JSON.parse(info.dataset.statusIds),['120002','120003']);
+    check.click();await p.ready();
+    assert.equal(info.dataset.statusIds,undefined);
+    assert.match(message(),/正在核查/);
+  }
+  return {p,query,check,info,message,begin,prepare,finish:data=>deliver(check,data)};
+}
+
+test('候选核查按排序后的 ID 标注结果，保留原候选，不改动编辑器或队列',async t=>{
+  const {p,begin,finish,message,check}=await candidateStatusPanel(t);
+  await begin();
+  finish({statuses:{120003:'已有译文',120002:'仅有原文'}});
+  const rows=p.root.querySelectorAll('.versionRow');
+  assert.equal(rows.length,2);
+  assert.match(rows[0].textContent,/仅有原文/);
+  assert.match(rows[1].textContent,/已有译文/);
+  assert.match(message(),/已核查前 2 个候选/);
+  assert.equal(check.hidden,false);
+  assert.equal(p.items().length,0);
+  assert.deepEqual(p.storage,['','']);
+});
+
+test('核查中断时展示未查和后台提示，不误报全部完成',async t=>{
+  const {p,begin,finish,message}=await candidateStatusPanel(t);
+  await begin();
+  const note='网易云检索已暂停，未继续核查。';
+  finish({statuses:{120002:'查询失败',120003:'未查'},note});
+  assert.equal(message(),note);
+  assert.match(p.root.querySelector('.versionRow[data-song-id="120002"]').textContent,/查询失败/);
+  assert.match(p.root.querySelector('.versionRow[data-song-id="120003"]').textContent,/未查/);
+});
+
+test('核查前修改检索词会取消准备，不向后台传递旧候选',async t=>{
+  const {query,prepare,check,info,message}=await candidateStatusPanel(t);
+  query.value='Other';
+  assert.equal(prepare(check),false);
+  assert.equal(info.dataset.statusIds,undefined);
+  assert.match(message(),/检索条件已变/);
+});
+
+test('发出核查后修改检索词会丢弃迟到的状态结果',async t=>{
+  const {p,query,begin,finish,message,check}=await candidateStatusPanel(t);
+  await begin();
+  query.value='Other';
+  finish({statuses:{120002:'已有译文',120003:'无歌词'}});
+  assert.match(message(),/检索词已更改/);
+  assert.equal(p.root.querySelectorAll('.versionRow').length,0);
+  assert.equal(check.hidden,true);
+});

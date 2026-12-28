@@ -1,9 +1,9 @@
 ![网易云歌词助手 · 双语歌词与时间轴校对](./docs/harbor-cover.jpg)
 
 <p align="center">
-  <a href="https://raw.githubusercontent.com/YanSGod/netease-wiki-subtitle-importer/main/netease-wiki-subtitle-importer.user.js"><strong>安装油猴脚本</strong></a>　 · 　
-  <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.2.0/netease-wiki-subtitle-importer-extension-v3.2.0.zip"><strong>下载 Chrome / Edge 扩展</strong></a>　 · 　
-  <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.2.0/demo.html">下载离线演示</a>　 · 　
+  <a href="https://greasyfork.org/zh-CN/scripts/613284"><strong>在油叉安装</strong></a>　 · 　
+  <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.3.0/netease-wiki-subtitle-importer-extension-v3.3.0.zip"><strong>下载 Chrome / Edge 扩展</strong></a>　 · 　
+  <a href="https://github.com/YanSGod/netease-wiki-subtitle-importer/releases/download/v3.3.0/demo.html">下载离线演示</a>　 · 　
   <a href="./GUIDE.md">使用指南</a>
 </p>
 
@@ -23,7 +23,7 @@
 
 | 安装方式 | 操作 |
 | --- | --- |
-| 油猴脚本 | 已有 Tampermonkey 等脚本管理器时，点上方「安装油猴脚本」并确认安装。 |
+| 油猴脚本 | 安装 Tampermonkey 等脚本管理器后，在[油叉](https://greasyfork.org/zh-CN/scripts/613284)点「安装此脚本」，或[直接从 GitHub 安装](https://raw.githubusercontent.com/YanSGod/netease-wiki-subtitle-importer/main/netease-wiki-subtitle-importer.user.js)。 |
 | Chrome / Edge 扩展 | 解压扩展 ZIP，在 `chrome://extensions/` 或 `edge://extensions/` 打开开发者模式，加载含 `manifest.json` 的目录。 |
 
 两种方式选一种即可。刷新歌曲页，点击「编辑百科歌词」，把歌词或字幕拖进工具栏。插件保留网易云的只读限制，最后由你核对并手动提交审核。
@@ -31,9 +31,9 @@
 ## 还可以做什么
 
 - **整理字幕**　导入 LRC、SRT、VTT、ASS、SSA、TTML、XML 或 TXT，校对后导出 LRC 或 SRT。
-- **核对不同版本**　查找同曲，选两份本地录音比对偏移和轻微变速。试听确认后再调整时间轴。
+- **核对不同版本**　查找同曲和已有译文，选两份本地录音比对偏移和轻微变速。试听确认后再调整时间轴。
 - **接着上次的进度**　按歌曲 ID 管理附件和草稿，记录投稿回执与审核状态，支持 JSON 备份。
-- **按需翻译**　在「更多 → AI 助手 → 配置 API」设置自己的服务。可只补缺译、指定行重译或选择音频转写。
+- **按需翻译**　在「更多 → AI 助手」选出想翻译的行。可直接复制提示词或导出任务单，也可配置自己的接口翻译或转写。
 
 普通导入、校对和本地录音比对无需 AI。使用 AI 时，所选原词、提示或音频会发往你配置的接口。草稿和队列保存在浏览器本地，请勿在备注中填写密钥。
 

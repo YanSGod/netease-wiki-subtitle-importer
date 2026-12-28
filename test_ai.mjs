@@ -5,14 +5,14 @@ import fs from 'node:fs';
 
 // 测试源码中的 worker，构建检查另行比对发行脚本。所有请求均由离线替身接收。
 const source = fs.readFileSync(new URL('./ai-runtime.js', import.meta.url), 'utf8');
-function worker(fetch) {
+function worker(fetch, clock = Date, asr = 'segments-model') {
   let dispatch;
   const chrome = {
     runtime: { id:'test', onMessage:{ addListener:fn => { dispatch = fn; } } },
     permissions:{ contains:async () => true },
-    storage:{ session:{ get:async () => ({ai:{ endpoint:'https://model.example/v1',key:'dummy-secret',model:'search-model',asr:'segments-model' }}) } }
+    storage:{ session:{ get:async () => ({ai:{ endpoint:'https://model.example/v1',key:'dummy-secret',model:'search-model',asr }}) } }
   };
-  vm.runInNewContext(source, { chrome, fetch, URL, URLSearchParams, AbortSignal, atob, btoa, Blob, FormData, Uint8Array });
+  vm.runInNewContext(source, { chrome, fetch, Date: clock, URL, URLSearchParams, AbortSignal, atob, btoa, Blob, FormData, Uint8Array });
   return (action,data) => new Promise(resolve => dispatch({action,data}, {id:'test',url:'https://music.163.com/wiki/song?songId=1'},resolve));
 }
 const ok = value => new Response(JSON.stringify(value));
@@ -230,4 +230,125 @@ test('热评参考与搜站内同曲免密钥可用，且相关性热评优先�
   assert.equal(tRes.rows[0].translation, '测试译文');
   assert.match(transReq.messages[0].content, /赛博朋克语境/);
   assert.match(transReq.messages[0].content, /双关语翻译参考/);
+});
+
+test('v3.3.0: 多模态轻微时间抖动自动顺延、跨批上下文续接、同曲歌词状态核查', async () => {
+  let transReq;
+  let dispatch;
+  const chrome = {
+    runtime: { id:'test', onMessage:{ addListener:fn => { dispatch = fn; } } },
+    permissions:{ contains:async () => true },
+    storage:{ session:{ get:async () => ({ai:{ endpoint:'https://generativelanguage.googleapis.com/v1beta',key:'gem-secret',model:'gemini-2.5-pro',asr:'' }}) } }
+  };
+  vm.runInNewContext(source, { chrome, fetch: async (addr, opts) => {
+    if (addr.includes('/api/song/lyric?os=pc&id=111')) return ok({ nolyric: true });
+    if (addr.includes('/api/song/lyric?os=pc&id=222')) return ok({ lrc: { lyric: '[00:01.00]a' }, tlyric: { lyric: '[00:01.00]甲' } });
+    if (addr.includes('/api/song/lyric?os=pc&id=333')) return ok({ lrc: { lyric: '[00:01.00]a' } });
+    if (addr.includes('/api/song/lyric?os=pc&id=444')) return ok({ code: 200, uncollected: true });
+    const body = JSON.parse(opts.body);
+    if (opts.body.includes('逐条翻译')) {
+      transReq = body;
+      return ok({ candidates: [{ content: { parts: [{ text: '{"80":"继续唱"}' }] } }] });
+    }
+    return ok({ candidates: [{ content: { parts: [{ text: '{"rows":[{"ms":1000,"text":"A","translation":"甲"},{"ms":950,"text":"B","translation":"乙"}]}' }] } }] });
+  }, URL, URLSearchParams, AbortSignal, atob, btoa, Blob, FormData, Uint8Array });
+  const run = (action, data) => new Promise(resolve => dispatch({ action, data }, { id:'test', url:'https://music.163.com/wiki/song?songId=1' }, resolve));
+
+  const rAudio = await run('aiAudio', { audio });
+  assert.equal(rAudio.rows.length, 2);
+  assert.equal(rAudio.rows[0].ms, 1000);
+  assert.equal(rAudio.rows[1].ms, 1010);
+  assert.match(rAudio.note, /顺延 1 处/);
+
+  const rTrans = await run('aiTranslate', { lines: [{ ms: 5000, text: 'Keep singing' }], offset: 80, prevTail: [{ text: 'Shintoku', translation: '身毒' }] });
+  assert.equal(rTrans.rows[0].translation, '继续唱');
+  assert.match(transReq.contents[0].parts[1].text, /Shintoku => 身毒/);
+
+  const rStat = await run('aiLyricStatus', { ids: ['111', '222', '333', '444'] });
+  assert.deepEqual({ ...rStat.statuses }, { '111': '纯音乐', '222': '已有译文', '333': '仅有原文', '444': '无歌词' });
+});
+
+test('候选核查将空响应、非法字段和失败状态与无歌词区分开', async () => {
+  const replies = [ok({}), ok({ code: 403, nolyric: true }), ok({ lrc: { lyric: 123 } }),
+    new Response('not found', { status: 404 }), ok({ lrc: { lyric: '' } }),
+    ok({ lrc: { lyric: '[00:00.00]纯音乐，请欣赏' } })];
+  const run = worker(async () => replies.shift());
+  const result = await run('aiLyricStatus', { ids: [1,2,3,4,5,6] });
+  assert.deepEqual(Object.values(result.statuses), ['查询失败','查询失败','查询失败','查询失败','无歌词','纯音乐']);
+  assert.match(result.note, /失败/);
+});
+
+test('候选核查遇 HTTP 或业务限频即停，暂停期同曲与候选均不再发请求', async () => {
+  for (const limited of [new Response('', {status:429}), ok({code:405}), ok({code:'503'}), ok({msg:'操作频繁'})]) {
+    let calls = 0, now = 0;
+    const run = worker(async () => ++calls === 2 ? limited : ok({ nolyric:true }), { now: () => now });
+    const result = await run('aiLyricStatus', { ids: [1,2,3] });
+    assert.deepEqual({ ...result.statuses }, { 1:'纯音乐', 2:'查询失败', 3:'未查' });
+    assert.match(result.note, /暂停/);
+    assert.match((await run('aiSameSong', { query: 'test' })).error, /暂停/);
+    assert.equal((await run('aiLyricStatus', { ids: [4] })).statuses[4], '未查');
+    assert.equal(calls, 2);
+    now += 300001;
+    assert.equal((await run('aiLyricStatus', { ids: [4] })).statuses[4], '纯音乐');
+    assert.equal(calls, 3);
+  }
+});
+
+test('同曲搜索限频时核查只展示已缓存状态，暂停时未访问的候选标为未查', async () => {
+  let calls = 0;
+  const run = worker(async () => ++calls === 1 ? ok({ uncollected:true }) : ok({ code:429 }));
+  await run('aiLyricStatus', { ids: [1] });
+  assert.match((await run('aiSameSong', { query: 'test' })).error, /暂停/);
+  const result = await run('aiLyricStatus', { ids: [1,2] });
+  assert.deepEqual({ ...result.statuses }, { 1:'无歌词', 2:'未查' });
+  assert.match(result.note, /暂停/);
+  assert.equal(calls, 2);
+});
+
+test('核查合并同批并发，过滤重复和无效 ID，短时只缓存标签，单次最多 15 个', async () => {
+  let calls = 0, now = 0;
+  const run = worker(async () => { calls++; return ok({ lrc:{ lyric: 'fixture-only' } }); }, { now: () => now });
+  const ids = ['bad', '1', 1, ...Array.from({length:20}, (_,i) => i+1)];
+  const [first, second] = await Promise.all([run('aiLyricStatus',{ids}), run('aiLyricStatus',{ids})]);
+  assert.equal(Object.keys(first.statuses).length, 15);
+  assert.equal(second.statuses[15], '仅有原文');
+  assert.equal(first.note, undefined);
+  assert.ok(!JSON.stringify(first).includes('fixture-only'));
+  await run('aiLyricStatus',{ids:[1,2,3]});
+  assert.equal(calls,15);
+  now += 60001;
+  await run('aiLyricStatus',{ids:[1]});
+  assert.equal(calls,16);
+});
+
+test('核查总时限 20 秒，未开始的候选不再请求', async () => {
+  let now = 0;
+  const run = worker(async () => { now += 5000; return ok({ nolyric:true }); }, { now: () => now });
+  const result = await run('aiLyricStatus',{ ids:[1,2,3,4,5,6] });
+  assert.deepEqual(Object.values(result.statuses), ['纯音乐','纯音乐','纯音乐','纯音乐','未查','未查']);
+  assert.match(result.note,/超时/);
+  assert.equal(now, 20000);
+});
+
+function multimodalPair(first, second) {
+  const rows = [{ ms:first, text:'A', translation:'甲' }, { ms:second, text:'B', translation:'乙' }];
+  const run = worker(async () => ok({ choices:[{ message:{ content:JSON.stringify({ rows }) } }] }), Date, '');
+  return run('aiAudio', { audio:{ ...audio, ext:'mp3' } });
+}
+
+test('多模态拒绝无效毫秒值，不把缺失时间转换成 0 再顺延', async () => {
+  for (const ms of [null, false, '', '0', 0.5]) {
+    const result = await multimodalPair(80, ms);
+    assert.match(result.error, /时间轴或歌词格式异常/, JSON.stringify(ms));
+    assert.equal(result.rows, undefined);
+  }
+});
+
+test('多模态仅允许顺延倒退不超过 200 毫秒的相邻时间点', async () => {
+  const edge = await multimodalPair(200, 0);
+  assert.deepEqual(Array.from(edge.rows, row => row.ms), [200, 210]);
+  assert.match(edge.note, /顺延 1 处/);
+  const invalid = await multimodalPair(201, 0);
+  assert.match(invalid.error, /倒退严重/);
+  assert.equal(invalid.rows, undefined);
 });

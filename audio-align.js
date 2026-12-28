@@ -11,8 +11,8 @@ function audioAlignTools({check = () => {}, pause = () => new Promise(resolve =>
 
   async function features(channels, sampleRate = rate) {
     const len = channels[0]?.length;
-    if (sampleRate !== rate || channels.length > 2 || !len || len > rate*900 || len < rate*10)
-      throw new Error('请选择 10 秒到 15 分钟的单声道或立体声录音。');
+    if (sampleRate !== rate || channels.length > 2 || !len || len > rate*1800 || len < rate*10)
+      throw new Error('请选择 10 秒到 30 分钟的单声道或立体声录音。');
     const n = Math.floor((len-size)/hop)+1, real = new Float32Array(size), imag = new Float32Array(size);
     const energy = new Float32Array(n), log = new Float32Array(n*bands);
     const first = channels[0], second = channels[1] || first;
@@ -214,7 +214,7 @@ function createAudioAlign({container,notify,previewTimes,songId}) {
       reset();
       release(input);
       const file=input.files?.[0];
-      if(dead || !file?.size || file.size>48*1024*1024 || !urls?.createObjectURL) return;
+      if(dead || !file?.size || file.size>96*1024*1024 || !urls?.createObjectURL) return;
       p.src=urls.createObjectURL(file);
       p.hidden=false;
     });
@@ -222,7 +222,7 @@ function createAudioAlign({container,notify,previewTimes,songId}) {
   }
   const source=picker('原录音 · 对应已有时间轴');
   const target=picker('目标录音'+(songId?' · '+songId:''));
-  add(section,'div','每份 10 秒至 15 分钟，最大 48 MB。仅适合同一录音的偏移或轻微变速，歌词是否一致仍需听校。','color:#716568;font-size:12px');
+  add(section,'div','每份 10 秒至 30 分钟，最大 96 MB。仅适合同一录音的偏移或轻微变速，歌词是否一致仍需听校。','color:#716568;font-size:12px');
   const buttons=add(section,'div','','display:flex;gap:6px;flex-wrap:wrap;align-items:center');
   function button(text,run) {
     const el=add(buttons,'button',text);
@@ -309,7 +309,7 @@ function createAudioAlign({container,notify,previewTimes,songId}) {
     const check=()=>{ if(dead || token.cancelled) throw Error('已取消分析。'); };
     try {
       const files=[source.files[0],target.files[0]];
-      if(files.some(f=>!f.size || f.size>48*1024*1024)) throw Error('录音为空或超过 48 MB，请重新选择。');
+      if(files.some(f=>!f.size || f.size>96*1024*1024)) throw Error('录音为空或超过 96 MB，请重新选择。');
       const Offline=globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
       if(!Offline) throw Error('此浏览器不支持本地音频解码。');
       const tools=audioAlignTools({check});
@@ -324,7 +324,7 @@ function createAudioAlign({container,notify,previewTimes,songId}) {
         try { buffer=await context.decodeAudioData(bytes); }
         catch { throw Error(name+'解码失败，请使用浏览器可播放的本地音频。'); }
         check();
-        if(buffer.numberOfChannels>2 || buffer.duration>900) throw Error(name+'超过 15 分钟或声道数超过 2。');
+        if(buffer.numberOfChannels>2 || buffer.duration>1800) throw Error(name+'超过 30 分钟或声道数超过 2。');
         message('正在分析'+name+'…');
         return tools.features(Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i)),buffer.sampleRate);
       }

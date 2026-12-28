@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "网易云 Wiki 字幕/歌词与 AI 助手",
-  "version": "3.2.0",
-  "description": "在网易云音乐百科批量管理歌词稿件，查找同曲、比对本地录音、校对原译并跟踪投稿。支持字幕导入、本地草稿与可选的 AI 翻译、转写。",
+  "name": "网易云歌词助手",
+  "version": "3.3.0",
+  "description": "在网易云音乐百科导入 LRC 歌词和 SRT 字幕，逐行校对双语歌词与时间轴。支持 AI 翻译、同曲译文查询、本地录音对轴和投稿管理。",
   "permissions": [
     "storage"
   ],
@@ -23,7 +23,7 @@
   },
   "action": {
     "default_popup": "ai-options.html",
-    "default_title": "网易云 Wiki 歌词与 AI 助手设置"
+    "default_title": "网易云歌词助手设置"
   },
   "options_page": "ai-options.html",
   "web_accessible_resources": [

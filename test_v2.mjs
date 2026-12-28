@@ -301,3 +301,49 @@ test('切歌后上一首的延迟结果不能进入当前曲目的翻译草稿',
   reply(p, fresh);
   await confirmAI(p, '[00:01.000]译B');
 });
+
+test('外部 AI 按当前范围复制，转义围栏，拖回仅预览并合并所选译文', async t => {
+  const p = page(t,{quick:true});
+  const orig='[00:01.00]North Pier\n[00:02.00]Ticket office\n[00:03.00]Last ferry';
+  setPair(p,orig,'[00:01.00]北码头\n[00:02.00]售票处');
+  const root=p.root(), scope=root.querySelector('[data-scope]');
+  const sent=[];
+  Object.defineProperty(p.w.navigator,'clipboard',{value:{writeText:async s=>sent.push(s)}});
+  assert.equal(p.button('aiCopyPrompt').closest('details').open,false);
+  root.querySelector('[data-ai-hint]').value='```请核对用词';
+  await click(p,'aiCopyPrompt');
+  assert.match(sent[0],/Last ferry/);
+  assert.doesNotMatch(sent[0],/North Pier|Ticket office|售票处/);
+  assert.equal(sent[0].split('```').length,3);
+  scope.value='selected';
+  scope.dispatchEvent(new p.w.Event('change'));
+  root.querySelector('[data-ranges]').value='2';
+  await click(p,'aiCopyPrompt');
+  assert.match(sent[1],/100_ai_patch\.lrc/);
+  assert.match(sent[1],/Ticket office/);
+  assert.doesNotMatch(sent[1],/North Pier|Last ferry|售票处/);
+  const pair='[00:02.000]Ticket office\n[00:02.000]售票窗口';
+  for (const [name,raw] of [['101_ai_patch.lrc',pair],['100_ai_patch.lrc',pair.replace('Ticket office','Wrong')],['100_ai_patch.lrc',pair.replaceAll('00:02','00:01')],['100_ai_patch.lrc',pair.split('\n')[0]]]) {
+    p.drop(file(name,raw));await p.ready();
+    assert.equal(previewVisible(p),false,p.status());
+    assert.match(p.status(),/本曲|不符|成对/);
+  }
+  p.drop(file('100_ai_patch.lrc',pair));await p.ready();
+  assert.equal(previewVisible(p),true,p.status());
+  assert.match(p.storage[1],/售票处/);
+  await click(p,'confirm');
+  assert.deepEqual(p.storage,[orig,'[00:01.00]北码头\n[00:02.00]售票窗口']);
+});
+
+test('外部任务单在无原文时提示提供录音，指定行无效时不复制', async t => {
+  const p=page(t);
+  const sent=[];
+  Object.defineProperty(p.w.navigator,'clipboard',{value:{writeText:async s=>sent.push(s)}});
+  await click(p,'aiCopyPrompt');
+  assert.match(sent[0],/100_bilingual\.lrc/);
+  assert.match(sent[0],/明确提供的音频/);
+  p.root().querySelector('[data-scope]').value='selected';
+  await click(p,'aiCopyPrompt');
+  assert.equal(sent.length,1);
+  assert.match(p.status(),/填写/);
+});

@@ -18,7 +18,7 @@ else:
     raise SystemExit('请选择尚未使用的输出目录，原成品保留。')
 
 extension = ['extension/'+p for p in ('manifest.json','content.js','ai.js','ai-options.html','styles.css')]
-docs = ['docs/harbor-cover.jpg']+['docs/'+p+'-v32.png' for p in ('workbench','compare','timing','queue','ai','config')]
+docs = ['docs/harbor-cover.jpg','docs/timing-v33.png','docs/external-v33.png']+['docs/'+p+'-v32.png' for p in ('workbench','compare','queue','ai','config')]
 examples = ['examples/'+p for p in ('README.md','harbor.lrc','template.wiki.json')]
 common = extension+docs+examples+[
     name+'.user.js','README.md','GUIDE.md','使用说明.txt','GREASYFORK_DESCRIPTION.md','CHANGELOG.md','LICENSE'

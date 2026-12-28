@@ -74,14 +74,17 @@ function createHealth({ui, read, check, say, signal}) {
   return {update};
 }
 
-function displayVersions({ui,songs,reference,cached,add,read}) {
+function displayVersions({ui,songs,reference,cached,add,read,statuses}) {
   const ranked = rankVersions(reference,songs.slice(0,50).filter(s=>/^\d{1,16}$/.test(String(s?.id))));
   if (!ranked.length) fail('未找到其他有效版本。试试别名或去掉专辑后缀。');
   ui.aiFields.classList.add('results','versions');
   for (const s of ranked) {
     const row = node(ui.aiFields,'div','',{className:'versionRow'});
+    row.dataset.songId = String(s.id);
     const head = node(row,'div','',{className:'versionHead'});
     node(head,'span',s.kind+' · '+s.score+' 分',{className:s.cautions.length?'caution':''});
+    const st = statuses?.[String(s.id)];
+    if (st) node(head,'span',st,{className:st==='已有译文'||st==='纯音乐'?'':'caution'});
     node(head,'b',[s.name,s.artist].filter(Boolean).join(' · '));
     const dur = s.durationMs>0 ? Math.floor(s.durationMs/60000)+':'+((s.durationMs%60000)/1000).toFixed(3).padStart(6,'0') : '';
     const delta = s.deltaMs===null ? '' : (s.deltaMs===0?'等长':(s.deltaMs>0?'+':'')+(s.deltaMs/1000).toFixed(3)+' 秒');
@@ -96,4 +99,5 @@ function displayVersions({ui,songs,reference,cached,add,read}) {
     pull.onclick = () => read(s);
   }
   ui.aiMessage.textContent = (cached?'本次使用缓存。':'')+'找到 '+ranked.length+' 个候选。分数反映资料相似程度，时长差按候选减当前曲目计算。仍需听校。';
+  return ranked;
 }
